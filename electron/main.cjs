@@ -42,7 +42,7 @@ const {
 const { readCodeThemes } = require('./code-themes.cjs');
 const { attachExternalLinkHandling } = require('./external-links.cjs');
 const { listReviewRequests, readReviewProjects } = require('./git-state/review-requests.cjs');
-const { AGY_MODELS, DEFAULT_AGY_MODEL } = require('./agy.cjs');
+const { AGY_MODELS, DEFAULT_AGY_MODEL, readAgyConfiguredDefaultModel } = require('./agy.cjs');
 const { readAgyModels, resolveAgyCatalogWithDefault } = require('./agy-models.cjs');
 const { getOpenAIModelReasoningEffort, normalizeOpenAIModel } = require('./codex.cjs');
 const { readCodexModels } = require('./codex-models.cjs');
@@ -150,6 +150,7 @@ const {
   parseStructuredModelResponse,
 } = require('./walkthrough-model-invocation.cjs');
 const { readStoredWalkthrough, writeStoredWalkthrough } = require('./walkthrough-store.cjs');
+const { parsePersistedWalkthrough } = require('./walkthrough-authoring-bridge.cjs');
 const { uploadSharedSnapshot } = require('./shared-walkthrough-upload.cjs');
 const {
   resolvePlanShareTarget,
@@ -2288,11 +2289,12 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
         assertWalkthroughHunkIdsResolve(input, state.files);
         return {
           status: 'ready',
-          walkthrough: normalizeNarrativeWalkthrough(input, state.files, {
+          walkthrough: await normalizeNarrativeWalkthrough(input, state.files, {
             agent: agent.id,
             branch: state.branch,
             context: sessionContext,
             generatedAt: state.generatedAt,
+            model: 'imported',
             root: state.root,
             source: state.source,
           }),
@@ -2348,19 +2350,45 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
                 : undefined,
             walkthroughPrompt,
           );
+    const generationRequest = await createNarrativeWalkthroughGenerationRequest(
+      state,
+      agent,
+      walkthroughContext,
+      walkthroughPrompt,
+      options?.previousWalkthrough,
+    );
     const modelCandidates = agent.getModelCandidates(walkthroughModel);
+    const resolvedReasoningEffort =
+      agent.id === 'codex'
+        ? getOpenAIModelReasoningEffort(walkthroughModel, agentOptions.reasoningEffort)
+        : agent.id === 'agy' &&
+            typeof agentOptions.reasoningEffort === 'string' &&
+            agentOptions.reasoningEffort.trim()
+          ? agentOptions.reasoningEffort.trim()
+          : undefined;
+    const agyConfiguredDefaultModel =
+      agent.id === 'agy' && walkthroughModel === DEFAULT_AGY_MODEL
+        ? readAgyConfiguredDefaultModel()
+        : '';
+    /** @type {Record<string, boolean | number | string>} */
+    const profileSettings = {};
+    if (resolvedReasoningEffort) {
+      profileSettings.reasoningEffort = resolvedReasoningEffort;
+    }
+    if (agyConfiguredDefaultModel) {
+      profileSettings.resolvedDefaultModel = agyConfiguredDefaultModel;
+    }
+    if (agent.agyExecutablePath) {
+      profileSettings.agyExecutablePath = agent.agyExecutablePath;
+    }
     const profile = {
       agent: agent.id,
       authoringVersion: NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
       modelCandidates,
+      ...(Object.keys(profileSettings).length > 0 ? { settings: profileSettings } : {}),
     };
     const cacheRequest = {
-      prompt: buildNarrativeWalkthroughPrompt(
-        state,
-        walkthroughContext,
-        agent.label,
-        walkthroughPrompt,
-      ),
+      prompt: generationRequest.prompt,
       responseSchema: narrativeWalkthroughResponseSchema,
     };
     const cacheKey = getWalkthroughGenerationCacheKey({
@@ -2368,16 +2396,18 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       request: cacheRequest,
     });
     if (!options?.force) {
-      const input = readSharedWalkthrough(
+      const sharedInput = readSharedWalkthrough(
         sharedKey(walkthroughModel, agentOptions.reasoningEffort),
       );
-      if (input) {
+      if (sharedInput) {
         try {
-          assertWalkthroughHunkIdsResolve(input, state.files);
-          const walkthrough = normalizeNarrativeWalkthrough(input, state.files, {
+          assertWalkthroughHunkIdsResolve(sharedInput, state.files);
+          const walkthrough = await normalizeNarrativeWalkthrough(sharedInput, state.files, {
             agent: agent.id,
             branch: state.branch,
-            generatedAt: input.generatedAt ?? state.generatedAt,
+            customInstructions: walkthroughPrompt || undefined,
+            generatedAt: sharedInput.generatedAt ?? state.generatedAt,
+            model: walkthroughModel,
             root: state.root,
             source: state.source,
           });
@@ -2386,7 +2416,15 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
           // Fall back to the exact agent request cache if this document cannot be applied.
         }
       }
-      const cachedWalkthrough = readStoredWalkthrough(cacheKey);
+      const storedWalkthrough = readStoredWalkthrough(cacheKey);
+      let cachedWalkthrough = null;
+      try {
+        cachedWalkthrough = storedWalkthrough
+          ? await parsePersistedWalkthrough(storedWalkthrough)
+          : null;
+      } catch {
+        // Ignore malformed cache entries and regenerate from current inputs.
+      }
       if (cachedWalkthrough) {
         reportProgress({
           completed: 1,
@@ -2395,18 +2433,27 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
           total: 1,
           units: [{ id: 'narrative', label: 'Walkthrough narrative', status: 'ready' }],
         });
+        const walkthrough =
+          cachedWalkthrough.version === 5
+            ? walkthroughContext
+              ? {
+                  ...cachedWalkthrough,
+                  narrative: {
+                    ...cachedWalkthrough.narrative,
+                    context: walkthroughContext,
+                  },
+                }
+              : cachedWalkthrough
+            : {
+                ...cachedWalkthrough,
+                ...(walkthroughContext ? { context: walkthroughContext } : {}),
+                agent: agent.id,
+                repo: { branch: state.branch, root: state.root },
+                source: state.source,
+              };
         return {
           status: 'ready',
-          walkthrough: {
-            ...cachedWalkthrough,
-            ...(walkthroughContext ? { context: walkthroughContext } : {}),
-            agent: agent.id,
-            repo: {
-              branch: state.branch,
-              root: state.root,
-            },
-            source: state.source,
-          },
+          walkthrough,
         };
       }
     }
@@ -2414,13 +2461,6 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     let generatedModel = walkthroughModel;
     let generatedEffort = agentOptions.reasoningEffort;
     const onModelFallback = agentOptions.onModelFallback;
-    const generationRequest = createNarrativeWalkthroughGenerationRequest(
-      state,
-      agent,
-      walkthroughContext,
-      walkthroughPrompt,
-      options?.previousWalkthrough,
-    );
     let notFoundCode;
     const result = await runWalkthroughGenerationTasks({
       onProgress: reportProgress,
@@ -2460,20 +2500,22 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
                 timeoutMs: generationRequest.timeoutMs,
               });
               reportProgress('response-received');
-              const walkthrough = normalizeNarrativeWalkthrough(
+              const walkthrough = await normalizeNarrativeWalkthrough(
                 parseStructuredModelResponse(invocation.response),
                 state.files,
                 {
                   agent: agent.id,
                   branch: state.branch,
+                  customInstructions: walkthroughPrompt || undefined,
                   generatedAt: invocation.generationMetadata.generatedAt,
+                  model: invocation.generationMetadata.model,
                   root: state.root,
                   source: state.source,
                 },
                 generationRequest.hunkIdByAlias,
               );
-              if (walkthroughContext && !walkthrough.context) {
-                walkthrough.context = walkthroughContext;
+              if (walkthroughContext && !walkthrough.narrative.context) {
+                walkthrough.narrative.context = walkthroughContext;
               }
               return { generationMetadata: invocation.generationMetadata, output: walkthrough };
             } catch (error) {
@@ -2502,8 +2544,11 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       }
       abortController.signal.throwIfAborted();
       try {
-        const cacheableWalkthrough = { ...walkthrough };
-        delete cacheableWalkthrough.context;
+        const cacheableWalkthrough = {
+          ...walkthrough,
+          narrative: { ...walkthrough.narrative },
+        };
+        delete cacheableWalkthrough.narrative.context;
         writeStoredWalkthrough(cacheKey, cacheableWalkthrough);
         writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), walkthrough);
       } catch {

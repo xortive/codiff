@@ -195,6 +195,9 @@ importers:
 
   .:
     dependencies:
+      '@nkzw/codiff-core':
+        specifier: workspace:*
+        version: link:core
       electron-squirrel-startup:
         specifier: ^1.0.1
         version: 1.0.1(supports-color@10.2.2)

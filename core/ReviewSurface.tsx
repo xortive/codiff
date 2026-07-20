@@ -97,7 +97,7 @@ import { isMarkdownFilePath } from './lib/diff.ts';
 import { abbreviateHomePath, sortFiles } from './lib/files.ts';
 import { isNativeInputTarget } from './lib/keyboard.ts';
 import { isGeneratedWalkthroughFile } from './lib/narrative-walkthrough-diff.js';
-import { walkthroughModelFromV4 } from './lib/narrative-walkthrough-schema.ts';
+import { parseWalkthroughModel } from './lib/narrative-walkthrough-schema.ts';
 import {
   resolveProviderCommentTarget,
   resolveShareCommentTarget,
@@ -143,7 +143,7 @@ import type {
   DiffSection,
   GitIdentity,
   HistoryEntry,
-  NarrativeWalkthrough,
+  PersistedWalkthrough,
   PullRequestMergeOptions,
   PullRequestGeneralComment,
   PullRequestGeneralCommentThread,
@@ -472,7 +472,7 @@ export const buildSharedReviewSnapshot = ({
   preferences: SharedWalkthroughSnapshot['preferences'];
   state: RepositoryState;
   title: string;
-  walkthrough: NarrativeWalkthrough;
+  walkthrough: PersistedWalkthrough;
 }): SharedWalkthroughSnapshot => ({
   branch: state.branch,
   codeQualityFindings: state.codeQualityFindings,
@@ -655,7 +655,7 @@ export function ReviewSurface({
   const updateGeneralDiscussion = comments?.general?.onUpdate;
   const resolveDiscussion = comments?.inline.onResolve;
   const sharedWalkthrough = useMemo(() => {
-    const model = walkthroughModelFromV4(snapshot.walkthrough);
+    const model = parseWalkthroughModel(snapshot.walkthrough);
     return walkthrough?.commit
       ? model
       : {
@@ -1892,8 +1892,8 @@ export function ReviewSurface({
   );
   const commonReviewProps = {
     activeSearchMatch: activeDiffSearchMatch,
-    agentId: snapshot.walkthrough.agent,
-    agentLabel: getAgentLabel(snapshot.walkthrough.agent),
+    agentId: sharedWalkthrough.agent,
+    agentLabel: getAgentLabel(sharedWalkthrough.agent),
     codeEditingStore: desktop?.codeEditingStore,
     codeQualityFindings: snapshot.codeQualityFindings,
     collapsed,
@@ -2122,8 +2122,8 @@ export function ReviewSurface({
                   <strong>Comments without a code region</strong>
                 </div>
                 <ReviewCommentThreadList
-                  agentId={snapshot.walkthrough.agent}
-                  agentLabel={getAgentLabel(snapshot.walkthrough.agent)}
+                  agentId={sharedWalkthrough.agent}
+                  agentLabel={getAgentLabel(sharedWalkthrough.agent)}
                   comments={missingRegionComments}
                   focusCommentId={focusCommentId}
                   focusCommentRequest={focusCommentRequest}
@@ -2667,7 +2667,7 @@ export function ReviewSurface({
                     agentLabel={getAgentLabel(
                       (walkthrough?.error?.code &&
                         unavailableAgentByCode[walkthrough.error.code]) ||
-                        snapshot.walkthrough.agent,
+                        sharedWalkthrough.agent,
                     )}
                     onRetry={requestWalkthrough}
                     onShowFiles={() => changeSidebarMode('tree')}

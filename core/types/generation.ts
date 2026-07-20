@@ -1,6 +1,6 @@
 import type { CodiffAgentBackend } from '../config/types.ts';
 import type { GitSha, ResolvedReviewSource } from './review-identity.ts';
-import type { NarrativeWalkthrough } from './walkthrough.ts';
+import type { NarrativeWalkthrough, PersistedWalkthrough } from './walkthrough.ts';
 
 export type GenerationSettings = Readonly<Record<string, boolean | number | string>>;
 
@@ -43,7 +43,7 @@ export type WalkthroughProgressEvent = {
 };
 
 export type NarrativeWalkthroughResult =
-  | { status: 'ready'; walkthrough: NarrativeWalkthrough }
+  | { status: 'ready'; walkthrough: PersistedWalkthrough }
   | {
       agentId?: CodiffAgentBackend;
       code?:
@@ -57,7 +57,7 @@ export type NarrativeWalkthroughResult =
     };
 export type NarrativeWalkthroughRequestOptions = {
   force?: boolean;
-  previousWalkthrough?: NarrativeWalkthrough;
+  previousWalkthrough?: PersistedWalkthrough;
 };
 
 export type WalkthroughCommitRequest = {

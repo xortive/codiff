@@ -20,7 +20,103 @@ const MAX_WALKTHROUGH_STOPS = 14;
 const MAX_HUNKS_PER_WALKTHROUGH_GROUP = 14;
 
 const narrativeWalkthroughSchema = require('../core/walkthrough/narrative-walkthrough.schema.json');
-const narrativeWalkthroughResponseSchema = require('../config/walkthrough-response.schema.json');
+
+const hunkGroupProperties =
+  narrativeWalkthroughSchema.properties.chapters.items.properties.stops.items.properties;
+
+// Agent generation only needs the fields that define the review path. Codiff
+// derives support groups and all display metadata from the live diff.
+const narrativeWalkthroughGenerationSchema = {
+  additionalProperties: false,
+  properties: {
+    commit: narrativeWalkthroughSchema.properties.commit,
+    chapters: {
+      ...narrativeWalkthroughSchema.properties.chapters,
+      items: {
+        ...narrativeWalkthroughSchema.properties.chapters.items,
+        properties: {
+          ...narrativeWalkthroughSchema.properties.chapters.items.properties,
+          stops: {
+            ...narrativeWalkthroughSchema.properties.chapters.items.properties.stops,
+            items: {
+              additionalProperties: false,
+              properties: {
+                hunkIds: hunkGroupProperties.hunkIds,
+                id: hunkGroupProperties.id,
+                importance: { enum: [...IMPORTANCES], type: 'string' },
+                prose: { type: 'string' },
+                title: { maxLength: 80, type: 'string' },
+              },
+              required: ['id', 'hunkIds', 'importance', 'prose', 'title'],
+              type: 'object',
+            },
+          },
+        },
+      },
+    },
+    focus: narrativeWalkthroughSchema.properties.focus,
+    kind: narrativeWalkthroughSchema.properties.kind,
+    title: narrativeWalkthroughSchema.properties.title,
+  },
+  required: ['kind', 'title', 'focus', 'chapters'],
+  type: 'object',
+};
+
+const toArray = (value) => (Array.isArray(value) ? value : value == null ? [] : [value]);
+
+/**
+ * OpenAI structured outputs require every object key to be listed in `required`.
+ * Keep Codiff's public schema ergonomic, and derive the stricter response-format
+ * schema only for agent calls. Originally optional properties become nullable.
+ * @param {any} schema
+ * @param {boolean} [optional]
+ */
+const strictResponseSchema = (schema, optional = false) => {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return schema;
+  }
+
+  const next = { ...schema };
+  const typeValues = toArray(next.type);
+  const isObject = typeValues.includes('object') || next.properties;
+
+  if (next.properties && typeof next.properties === 'object') {
+    const originalRequired = new Set(Array.isArray(next.required) ? next.required : []);
+    const properties = {};
+    for (const [key, value] of Object.entries(next.properties)) {
+      properties[key] = strictResponseSchema(value, !originalRequired.has(key));
+    }
+    next.properties = properties;
+  }
+
+  if (next.items) {
+    next.items = strictResponseSchema(next.items, false);
+  }
+
+  if (isObject) {
+    next.additionalProperties = false;
+    next.required = Object.keys(next.properties || {});
+  }
+
+  if (optional) {
+    if (Array.isArray(next.enum) && !next.enum.includes(null)) {
+      next.enum = [...next.enum, null];
+    }
+
+    if (next.type) {
+      next.type = [...new Set([...toArray(next.type), 'null'])];
+    } else if (next.const !== undefined) {
+      next.anyOf = [{ const: next.const }, { type: 'null' }];
+      delete next.const;
+    }
+  }
+
+  return next;
+};
+
+const narrativeWalkthroughResponseSchema = strictResponseSchema(
+  narrativeWalkthroughGenerationSchema,
+);
 
 module.exports = {
   AGENTS,

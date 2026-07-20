@@ -4,8 +4,8 @@ import type { CodiffAgentBackend } from '../config/types.ts';
 import type {
   ChangedFile,
   DiffSection,
-  NarrativeWalkthrough,
   NarrativeWalkthroughResult,
+  PersistedWalkthrough,
   PullRequestCodeQualityFinding,
   ProviderReviewCommentPosition,
   ReviewCommentPosition,
@@ -194,7 +194,7 @@ export type SourceSession = {
   collapsed: Set<string>;
   expandedReviewKeys: Set<string>;
   /** Populated by a generated or pre-authored narrative walkthrough document. */
-  narrativeWalkthrough?: NarrativeWalkthrough | null;
+  narrativeWalkthrough?: PersistedWalkthrough | null;
   reviewComments: ReadonlyArray<ReviewComment>;
   selectedPath: string | null;
   viewed: Record<string, string>;
