@@ -1,6 +1,7 @@
 import { ArrowSquareOutIcon as ArrowSquareOut } from '@phosphor-icons/react/ArrowSquareOut';
 import { ChatCircleIcon as ChatCircle } from '@phosphor-icons/react/ChatCircle';
 import { ClockCounterClockwiseIcon as ClockCounterClockwise } from '@phosphor-icons/react/ClockCounterClockwise';
+import { GitPullRequestIcon as GitPullRequest } from '@phosphor-icons/react/GitPullRequest';
 import { PathIcon as Path } from '@phosphor-icons/react/Path';
 import { TreeStructureIcon as TreeStructure } from '@phosphor-icons/react/TreeStructure';
 import type { FileDiffLoadedFiles } from '@pierre/diffs';
@@ -11,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
@@ -24,6 +26,7 @@ import {
   SidebarGeneralCommentList,
 } from './app/components/merge-request/GeneralComments.tsx';
 import {
+  AgentUnavailablePanel,
   isTerminalPullRequestMergeState,
   CopyCommentsButton,
   DiffSearchPanel,
@@ -41,10 +44,11 @@ import type { ReviewModeItem } from './app/components/ReviewModeControl.tsx';
 import { ReviewTopBar } from './app/components/ReviewTopBar.tsx';
 import { DiffSummaryFooter } from './app/components/DiffSummaryFooter.tsx';
 import { HistorySidebar } from './app/components/HistorySidebar.tsx';
-import type {
-  CommitHandler,
-  CommitMessageHandler,
-  CommitOutputSubscriber,
+import {
+  CommitView,
+  type CommitHandler,
+  type CommitMessageHandler,
+  type CommitOutputSubscriber,
 } from './app/components/walkthrough/CommitView.tsx';
 import { NarrativeSidebar } from './app/components/walkthrough/NarrativeSidebar.tsx';
 import {
@@ -56,6 +60,7 @@ import { useNarrativeNavigation } from './app/components/walkthrough/useNarrativ
 import { WalkthroughDiffSurface } from './app/components/walkthrough/WalkthroughDiffSurface.tsx';
 import { WalkthroughProgress } from './app/components/walkthrough/WalkthroughProgress.tsx';
 import { useAppKeyboardShortcuts } from './app/hooks/useAppKeyboardShortcuts.ts';
+import type { CodeEditingStore } from './app/hooks/useCodeEditing.ts';
 import { useDiffSearch } from './app/hooks/useDiffSearch.ts';
 import {
   getCodeFontLineHeight,
@@ -68,14 +73,16 @@ import type { ReviewContentLoader } from './app/hooks/useReviewContentLoader.ts'
 import { useReviewFileState } from './app/hooks/useReviewState.ts';
 import { createDefaultConfig } from './config/defaults.ts';
 import { getShortcutLabel } from './config/keymap.ts';
-import type { CodiffDiffStyle, CodiffKeymap } from './config/types.ts';
-import { getAgentLabel } from './lib/app-constants.ts';
+import type { CodiffConfig, CodiffDiffStyle, CodiffKeymap } from './config/types.ts';
+import { getAgentLabel, unavailableAgentByCode } from './lib/app-constants.ts';
 import type {
   CodeViewInstance,
   ReviewComment,
+  ReviewIdentity,
   ReviewScrollTarget,
   WalkthroughError,
 } from './lib/app-types.ts';
+import { getCodeHighlighterOptions, getCodeThemeStyle } from './lib/code-view-options.ts';
 import type { Command } from './lib/command-registry.ts';
 import { isMarkdownFilePath, shouldPreloadSectionContentsForSearch } from './lib/diff.ts';
 import { abbreviateHomePath, sortFiles } from './lib/files.ts';
@@ -85,6 +92,7 @@ import {
   buildReviewCommentsMarkdown,
   getPendingPullRequestReviewComments,
   getReviewCommentsFromState,
+  isDraftFromEarlierRevision,
   mergeReviewComments,
   toSubmittedReviewComment,
   toPullRequestReviewComment,
@@ -105,6 +113,9 @@ import {
 } from './lib/source.ts';
 import type {
   ChangedFile,
+  DefinitionCandidate,
+  DefinitionSearchRequest,
+  DefinitionSearchResult,
   DiffImageContentRequest,
   DiffImageContentResult,
   DiffSection,
@@ -120,6 +131,7 @@ import type {
   ResolvedReviewSource,
   ReviewCommenting,
   ReviewSource,
+  ReviewSummaryDraft,
   RepositoryState,
   ShareCommentSubmission,
   SharedWalkthroughSnapshot,
@@ -135,6 +147,26 @@ const emptyReviewComments: ReadonlyArray<ReviewComment> = [];
 const emptyGeneralCommentThreads: ReadonlyArray<PullRequestGeneralCommentThread> = [];
 const emptyPaths = new Set<string>();
 const emptyWalkthroughNotes = new Map();
+const reviewSurfacePreferencesKey = 'codiff:web-review-surface-preferences:v1';
+const mobileSidebarMediaQuery = '(max-width: 720px)';
+const getLocationHashTarget = () => {
+  const hash = window.location.hash.slice(1);
+  if (!hash) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(hash);
+  } catch {
+    return hash;
+  }
+};
+const commentMatchesHashTarget = (
+  comment: { id: string; threadId?: string; url?: string },
+  target: string,
+) =>
+  comment.id === target ||
+  comment.threadId === target ||
+  comment.url?.slice(comment.url.lastIndexOf('#') + 1) === target;
 const readSharedSidebarWidth = () =>
   typeof localStorage === 'undefined' ? SIDEBAR_DEFAULT_WIDTH : readSidebarWidth();
 
@@ -144,8 +176,45 @@ const writeSharedSidebarWidth = (width: number) => {
   }
 };
 
+const readStoredSidebarCollapsed = (): boolean | null => {
+  if (typeof localStorage === 'undefined') {
+    return null;
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(reviewSurfacePreferencesKey) ?? '{}') as unknown;
+    if (
+      stored &&
+      typeof stored === 'object' &&
+      'sidebarCollapsed' in stored &&
+      typeof stored.sidebarCollapsed === 'boolean'
+    ) {
+      return stored.sidebarCollapsed;
+    }
+  } catch {
+    // Ignore unavailable or invalid browser storage and use the viewport default.
+  }
+  return null;
+};
+
+const writeStoredSidebarCollapsed = (sidebarCollapsed: boolean) => {
+  if (typeof localStorage === 'undefined') {
+    return;
+  }
+  try {
+    localStorage.setItem(reviewSurfacePreferencesKey, JSON.stringify({ sidebarCollapsed }));
+  } catch {
+    // Ignore unavailable or full browser storage; the preference remains in memory.
+  }
+};
+
+const shouldCollapseSidebarInitially = () =>
+  readStoredSidebarCollapsed() ??
+  (typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia(mobileSidebarMediaQuery).matches);
+
 export type ReviewWalkthroughStatus = 'failed' | 'generating' | 'idle' | 'ready';
-export type ReviewMode = 'comments' | 'history' | 'tree' | 'walkthrough';
+export type ReviewMode = 'comments' | 'history' | 'pull-requests' | 'tree' | 'walkthrough';
 export type ReviewSurfaceCommandBridge = {
   copyPendingComments: () => string;
   getPersistenceState: () => { mode: ReviewMode; selectedPath: string | null };
@@ -159,6 +228,10 @@ export type ControlledReviewValue<Value> = Readonly<{
 
 export type ControlledReviewDrafts<Draft extends ReviewComment = ReviewComment> = Readonly<{
   onChange: Dispatch<SetStateAction<ReadonlyArray<Draft>>>;
+  onCreate?: (comment: Omit<ReviewComment, 'body' | 'id'>) => void;
+  onDelete?: (commentId: string) => void;
+  onDraftChange?: (draft: Pick<ReviewComment, 'body' | 'id'> | null) => void;
+  onUpdate?: (commentId: string, body: string) => void;
   value: ReadonlyArray<Draft>;
 }>;
 
@@ -176,11 +249,14 @@ export type ProviderReviewOutcome = 'approve' | 'comment' | 'request-changes';
 
 export type SubmitProviderReviewRequest = {
   comments: ReadonlyArray<ProviderCommentSubmission>;
+  drafts?: ReadonlyArray<Pick<ReviewComment, 'body' | 'id'>>;
   outcome: ProviderReviewOutcome;
   summary?: string;
+  summaryDraft?: ReviewSummaryDraft;
 };
 
 export type ProviderReviewSessionCapabilities = {
+  draftScope?: string;
   drafts: ControlledReviewDrafts;
   submit: (request: SubmitProviderReviewRequest) => Promise<void>;
 };
@@ -202,10 +278,12 @@ type CommonReviewCommentCapabilities<Destination extends CommentDestination> = {
   inline: {
     onDelete?: (commentId: string) => Promise<void>;
     onResolve?: (threadId: string, resolved: boolean) => Promise<void>;
-    onSubmit?: (comment: ReviewCommentSubmission<Destination>) => Promise<SubmittedReviewComment>;
+    onSubmit?: (
+      comment: ReviewCommentSubmission<Destination>,
+      draft?: Pick<ReviewComment, 'body' | 'id'>,
+    ) => Promise<SubmittedReviewComment>;
     onUpdate?: (commentId: string, body: string) => Promise<void>;
   };
-  onSignIn?: () => Promise<void> | void;
 };
 
 export type ShareReviewCommentCapabilities = CommonReviewCommentCapabilities<'share'>;
@@ -220,11 +298,13 @@ export type ReviewCommentCapabilities =
 
 export type ReviewContentCapabilities = {
   forceExpandedPaths?: ReadonlySet<string>;
+  initialScrollTarget?: ReviewScrollTarget | null;
   itemVersionByKey?: Readonly<Record<string, number>>;
   loadingSectionIds?: ReadonlySet<string>;
   onLoadImageContent?: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => Promise<void> | void;
   onRefreshMarkdown?: (file: ChangedFile, section: DiffSection) => Promise<boolean>;
+  onLoadSectionContents?: (file: ChangedFile, section: DiffSection) => Promise<FileDiffLoadedFiles>;
   resolveSectionContents?: (
     file: ChangedFile,
     section: DiffSection,
@@ -233,16 +313,39 @@ export type ReviewContentCapabilities = {
 
 export type ReviewDesktopCapabilities = {
   beforeContent?: ReactNode;
+  codeEditingStore?: CodeEditingStore;
+  codeTheme?: CodiffConfig['codeTheme'];
   collapsed?: ReadonlySet<string>;
   commands?: ReadonlyArray<Command>;
+  commit?: ComponentProps<typeof CommitView> & {
+    onToggle: () => void;
+    open: boolean;
+  };
+  descriptionAssetUrls?: Readonly<Record<string, string>>;
   disableCodeViewWorkerPool?: boolean;
+  expandedReviewKeys?: ReadonlySet<string>;
+  isSwitchingSource?: boolean;
   isWindowFullscreen?: boolean;
   onActiveWalkthroughReviewTargetChange?: (target: WalkthroughReviewTarget | null) => void;
   onCollapsedChange?: (collapsed: Set<string>) => void;
+  onExpandedReviewKeysChange?: (expandedReviewKeys: Set<string>) => void;
+  onFindDefinitions?: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
+  onOpenDefinition?: (candidate: DefinitionCandidate) => void;
   onOpenFile?: (file: ChangedFile) => void;
   onOpenSelectedFile?: () => void;
+  onReady?: () => void;
+  onToggleViewed?: (file: ChangedFile, isViewed: boolean, reviewIdentity?: ReviewIdentity) => void;
   onViewedChange?: (viewed: Record<string, string>) => void;
   reloadDeltaPaths?: ReadonlySet<string>;
+  reviewRequests?: {
+    error?: { message: string; source: ReviewSource } | null;
+    label: 'MRs' | 'PRs';
+    onDismissError?: () => void;
+    onRetryError?: () => void;
+    sidebar: ReactNode;
+  };
+  sidebarFooter?: ReactNode;
+  sourceMenu?: ReactNode;
   viewed?: Readonly<Record<string, string>>;
 };
 export type { ReviewContentLoader };
@@ -280,6 +383,7 @@ export type ControlledReviewPreferences = {
 export type ReviewSourceNavigation = {
   onCancelAutoMerge?: () => Promise<void> | void;
   onClosePullRequest?: () => Promise<void> | void;
+  onMarkPullRequestReady?: () => Promise<void> | void;
   onMergePullRequest?: (
     options: PullRequestMergeOptions & { autoMerge: boolean },
   ) => Promise<void> | void;
@@ -296,6 +400,7 @@ export type ReviewWalkthroughCapabilities = {
   onShare?: () => Promise<void> | void;
   progress?: ReactNode;
   status?: ReviewWalkthroughStatus;
+  unread?: boolean;
   updateCommitMessage?: CommitMessageHandler;
 };
 
@@ -403,6 +508,7 @@ type ReviewSurfaceBaseProps = {
   providerLabel?: string;
   repositoryUrl?: string;
   settingsBar?: ReactNode;
+  sidebarPosition?: 'left' | 'right';
   signInLabel?: string;
   snapshot: SharedWalkthroughSnapshot;
   sourceDescriptionFooterAside?: ReactNode;
@@ -433,6 +539,7 @@ export function ReviewSurface({
   providerLabel = 'provider',
   repositoryUrl,
   settingsBar,
+  sidebarPosition = 'left',
   signInLabel = 'Sign in to comment',
   snapshot,
   sourceDescriptionFooterAside,
@@ -527,9 +634,35 @@ export function ReviewSurface({
   const [uncontrolledSidebarMode, setUncontrolledSidebarMode] = useState<ReviewMode>(
     () => initialMode ?? (desktop ? 'tree' : 'walkthrough'),
   );
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean | null>(null);
+  const sidebarCollapsedRef = useRef<boolean | null>(null);
+  const sidebarInteractedRef = useRef(false);
+  const updateSidebarCollapsed = useCallback((value: boolean, persist: boolean) => {
+    sidebarCollapsedRef.current = value;
+    setSidebarCollapsed(value);
+    if (persist) {
+      writeStoredSidebarCollapsed(value);
+    }
+  }, []);
+  const toggleSidebar = useCallback(() => {
+    sidebarInteractedRef.current = true;
+    updateSidebarCollapsed(
+      !(sidebarCollapsedRef.current ?? shouldCollapseSidebarInitially()),
+      true,
+    );
+  }, [updateSidebarCollapsed]);
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      if (!sidebarInteractedRef.current) {
+        updateSidebarCollapsed(shouldCollapseSidebarInitially(), false);
+      }
+    }, 0);
+    return () => window.clearTimeout(timeout);
+  }, [updateSidebarCollapsed]);
   const sidebarMode = activeMode?.value ?? uncontrolledSidebarMode;
-  const [treeScrollTarget, setTreeScrollTarget] = useState<ReviewScrollTarget | null>(null);
+  const [treeScrollTarget, setTreeScrollTarget] = useState<ReviewScrollTarget | null>(
+    () => content?.initialScrollTarget ?? null,
+  );
   const {
     bumpItemVersion,
     collapsed,
@@ -542,9 +675,11 @@ export function ReviewSurface({
     viewed,
   } = useReviewFileState({
     collapsed: desktop?.collapsed,
+    expandedReviewKeys: desktop?.expandedReviewKeys,
     initialSelectedPath:
       controlledPreferences?.selectedPath?.value ?? snapshot.files[0]?.path ?? null,
     onCollapsedChange: desktop?.onCollapsedChange,
+    onExpandedReviewKeysChange: desktop?.onExpandedReviewKeysChange,
     onViewedChange: desktop?.onViewedChange,
     viewed: desktop?.viewed,
   });
@@ -552,8 +687,12 @@ export function ReviewSurface({
   const selectedPath = controlledPreferences?.selectedPath?.value ?? uncontrolledSelectedPath;
   const { resizeSidebar, sidebarWidth } = useResizableSidebar({
     collapseThreshold: SIDEBAR_COLLAPSE_THRESHOLD,
-    onCollapse: () => setSidebarCollapsed(true),
+    onCollapse: () => {
+      sidebarInteractedRef.current = true;
+      updateSidebarCollapsed(true, true);
+    },
     onWidthCommit: writeSharedSidebarWidth,
+    position: sidebarPosition,
     readWidth: readSharedSidebarWidth,
   });
   const snapshotReviewComments = useMemo(() => getSnapshotReviewComments(snapshot), [snapshot]);
@@ -605,19 +744,47 @@ export function ReviewSurface({
     activeReviewCommentDraftRef,
     activeReviewCommentDraftState,
     clearCommentFocus,
-    createComment,
+    createComment: createLocalComment,
     deleteComment: deleteLocalComment,
+    focusComment,
     focusCommentId,
     focusCommentRequest,
     reviewCommentsRef,
-    updateActiveReviewCommentDraft,
-    updateComment,
+    updateActiveReviewCommentDraft: updateLocalActiveReviewCommentDraft,
+    updateComment: updateLocalComment,
   } = useReviewCommentDrafts({
     canCreateComment: canComment,
     comments: reviewComments,
     onCommentFileChange: bumpItemVersion,
     setComments: setLocalReviewComments,
   });
+  const createComment = useCallback(
+    (comment: Omit<ReviewComment, 'body' | 'id'>) => {
+      if (controlledReviewDrafts?.onCreate) {
+        controlledReviewDrafts.onCreate(comment);
+        return;
+      }
+      createLocalComment(comment);
+    },
+    [controlledReviewDrafts, createLocalComment],
+  );
+  const updateComment = useCallback(
+    (commentId: string, body: string) => {
+      if (controlledReviewDrafts?.onUpdate) {
+        controlledReviewDrafts.onUpdate(commentId, body);
+        return;
+      }
+      updateLocalComment(commentId, body);
+    },
+    [controlledReviewDrafts, updateLocalComment],
+  );
+  const updateActiveReviewCommentDraft = useCallback(
+    (draft: Pick<ReviewComment, 'body' | 'id'> | null) => {
+      controlledReviewDrafts?.onDraftChange?.(draft);
+      updateLocalActiveReviewCommentDraft(draft);
+    },
+    [controlledReviewDrafts, updateLocalActiveReviewCommentDraft],
+  );
   const generalCommentThreads = snapshot.repository.generalComments ?? emptyGeneralCommentThreads;
   const generalComments = useMemo(
     () =>
@@ -636,11 +803,13 @@ export function ReviewSurface({
   const [generalCommentEditSubmitting, setGeneralCommentEditSubmitting] = useState(false);
   const [generalCommentError, setGeneralCommentError] = useState<string | null>(null);
   const [focusedGeneralCommentId, setFocusedGeneralCommentId] = useState<string | null>(null);
+  const handledHashTargetRef = useRef<string | null>(null);
   const [generalCommentScrollRequest, setGeneralCommentScrollRequest] = useState(0);
   const [generalCommentSubmitting, setGeneralCommentSubmitting] = useState(false);
   const [pullRequestReviewSubmitting, setPullRequestReviewSubmitting] =
     useState<PullRequestReviewEvent | null>(null);
   const [pullRequestCloseSubmitting, setPullRequestCloseSubmitting] = useState(false);
+  const [pullRequestReadySubmitting, setPullRequestReadySubmitting] = useState(false);
   const [pullRequestMergeSubmitting, setPullRequestMergeSubmitting] = useState(false);
   const [walkthroughRequestPending, setWalkthroughRequestPending] = useState(false);
   const walkthroughRequestPendingRef = useRef(false);
@@ -751,6 +920,64 @@ export function ReviewSurface({
     },
     [changeSidebarMode],
   );
+  const activateReviewComment = useCallback(
+    (comment: ReviewComment) => {
+      changeSidebarMode('tree');
+      setUncontrolledSelectedPath(comment.filePath);
+      controlledPreferences?.selectedPath?.onChange(comment.filePath);
+      focusComment(comment.id);
+      setTreeScrollTarget((current) => ({
+        behavior: 'smooth',
+        commentId: comment.id,
+        path: comment.filePath,
+        request: (current?.request ?? 0) + 1,
+      }));
+    },
+    [
+      changeSidebarMode,
+      controlledPreferences?.selectedPath,
+      focusComment,
+      setUncontrolledSelectedPath,
+    ],
+  );
+  const activateHashTarget = useCallback(() => {
+    const target = getLocationHashTarget();
+    if (!target || handledHashTargetRef.current === target) {
+      return;
+    }
+
+    const reviewComment = reviewComments.find((comment) =>
+      commentMatchesHashTarget(comment, target),
+    );
+    if (reviewComment) {
+      handledHashTargetRef.current = target;
+      activateReviewComment(reviewComment);
+      return;
+    }
+
+    for (const thread of generalCommentThreads) {
+      const generalComment =
+        thread.comments.find((comment) => commentMatchesHashTarget(comment, target)) ??
+        (thread.id === target ? thread.comments[0] : undefined);
+      if (generalComment) {
+        handledHashTargetRef.current = target;
+        activateGeneralComment(generalComment.id);
+        return;
+      }
+    }
+  }, [activateGeneralComment, activateReviewComment, generalCommentThreads, reviewComments]);
+  useEffect(() => {
+    const timeout = window.setTimeout(activateHashTarget, 0);
+    return () => window.clearTimeout(timeout);
+  }, [activateHashTarget]);
+  useEffect(() => {
+    const handleHashChange = () => {
+      handledHashTargetRef.current = null;
+      activateHashTarget();
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [activateHashTarget]);
   const navigateGeneralComment = useCallback(
     (direction: 1 | -1) => {
       if (generalComments.length === 0) {
@@ -801,6 +1028,10 @@ export function ReviewSurface({
         });
         return;
       }
+      if (controlledReviewDrafts?.onDelete) {
+        controlledReviewDrafts.onDelete(commentId);
+        return;
+      }
       deleteLocalComment(commentId);
     },
     [
@@ -823,7 +1054,28 @@ export function ReviewSurface({
       ) {
         return;
       }
-
+      const currentSource = snapshot.repository.source;
+      if (
+        currentSource.type === 'pull-request' &&
+        isDraftFromEarlierRevision(comment, currentSource.headSha, currentSource.baseSha)
+      ) {
+        setLocalReviewComments((current) =>
+          current.map((candidate) =>
+            candidate.id === commentId
+              ? {
+                  ...candidate,
+                  remoteSubmit: {
+                    error:
+                      'This draft belongs to an earlier revision. Open “Drafts from an earlier revision” to copy or discard it before submitting.',
+                    status: 'error',
+                  },
+                }
+              : candidate,
+          ),
+        );
+        bumpItemVersion(comment.filePath);
+        return;
+      }
       updateActiveReviewCommentDraft(null);
       setLocalReviewComments((current) =>
         current.map((candidate) =>
@@ -835,7 +1087,10 @@ export function ReviewSurface({
       const submission = toPullRequestReviewComment(comment, {
         includeSectionId: comments?.destination === 'share',
       });
-      void submitReviewComment(submission)
+      void submitReviewComment(
+        submission,
+        !comment.threadId ? { body: comment.body, id: comment.id } : undefined,
+      )
         .then((submittedComment) => {
           clearCommentFocus(commentId);
           setLocalReviewComments((current) =>
@@ -876,7 +1131,11 @@ export function ReviewSurface({
     ],
   );
   const submitReview = useCallback(
-    (event: PullRequestReviewEvent, body?: string): Promise<void> | void => {
+    (
+      event: PullRequestReviewEvent,
+      body?: string,
+      summaryDraft?: ReviewSummaryDraft,
+    ): Promise<void> | void => {
       const source = snapshot.repository.source;
       if (
         !reviewSession ||
@@ -894,6 +1153,17 @@ export function ReviewSurface({
       if (event === 'COMMENT' && pendingComments.length === 0 && !body?.trim()) {
         return;
       }
+      if (
+        source.type === 'pull-request' &&
+        pendingComments.some((comment) =>
+          isDraftFromEarlierRevision(comment, source.headSha, source.baseSha),
+        )
+      ) {
+        const message =
+          'This draft belongs to an earlier revision. Open “Drafts from an earlier revision” to copy or discard it before submitting.';
+        window.alert(message);
+        return Promise.reject(new Error(message));
+      }
       const pendingIds = new Set(pendingComments.map((comment) => comment.id));
       setPullRequestReviewSubmitting(event);
       const formattedComments = pendingComments.map((comment) =>
@@ -901,8 +1171,10 @@ export function ReviewSurface({
       );
       const submission = reviewSession.submit({
         comments: formattedComments,
+        drafts: pendingComments.map(({ body: draftBody, id }) => ({ body: draftBody, id })),
         outcome: toProviderReviewOutcome(event),
         ...(body?.trim() ? { summary: body } : {}),
+        ...(summaryDraft ? { summaryDraft } : {}),
       });
       return submission
         .then(() => {
@@ -946,6 +1218,25 @@ export function ReviewSurface({
       })
       .finally(() => setPullRequestCloseSubmitting(false));
   }, [pullRequestCloseSubmitting, snapshot.repository.source, sourceNavigation]);
+  const markPullRequestReady = useCallback(() => {
+    const source = snapshot.repository.source;
+    if (
+      !sourceNavigation?.onMarkPullRequestReady ||
+      pullRequestReadySubmitting ||
+      source.type !== 'pull-request' ||
+      source.reviewStatus?.markReady?.disabled === true ||
+      !source.reviewStatus?.markReady
+    ) {
+      return;
+    }
+
+    setPullRequestReadySubmitting(true);
+    return Promise.resolve(sourceNavigation.onMarkPullRequestReady())
+      .catch((error: unknown) => {
+        window.alert(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => setPullRequestReadySubmitting(false));
+  }, [pullRequestReadySubmitting, snapshot.repository.source, sourceNavigation]);
   const mergePullRequest = useCallback(
     (options: PullRequestMergeOptions & { autoMerge: boolean }) => {
       if (!sourceNavigation?.onMergePullRequest || pullRequestMergeSubmitting) {
@@ -1145,14 +1436,15 @@ export function ReviewSurface({
     }));
   }, []);
   const focusFileFilter = useCallback(() => {
-    setSidebarCollapsed(false);
+    sidebarInteractedRef.current = true;
+    updateSidebarCollapsed(false, true);
     changeSidebarMode('tree');
     requestAnimationFrame(() => {
       const input = document.querySelector<HTMLInputElement>('.review-surface .sidebar-search');
       input?.focus();
       input?.select();
     });
-  }, [changeSidebarMode]);
+  }, [changeSidebarMode, updateSidebarCollapsed]);
   const toggleWordWrap = useCallback(() => {
     const nextWordWrap = !wordWrap;
     setUncontrolledWordWrap(nextWordWrap);
@@ -1164,10 +1456,10 @@ export function ReviewSurface({
     onFocusFileFilter: focusFileFilter,
     onOpenDiffSearch: openDiffSearch,
     onOpenSelectedFile: desktop?.onOpenSelectedFile,
-    onToggleSidebar: () => setSidebarCollapsed((current) => !current),
+    onToggleSidebar: toggleSidebar,
     onToggleWordWrap: toggleWordWrap,
     shouldDeferHunkNavigation: () => sidebarMode === 'walkthrough',
-    sidebarCollapsed,
+    sidebarCollapsed: sidebarCollapsed ?? false,
   });
   const commandBarCommands = useMemo(
     () =>
@@ -1209,7 +1501,7 @@ export function ReviewSurface({
             ]
           : []),
         {
-          execute: () => setSidebarCollapsed((current) => !current),
+          execute: toggleSidebar,
           id: 'toggle-sidebar',
           keymapAction: 'toggleSidebar',
           title: 'Toggle Sidebar',
@@ -1229,6 +1521,7 @@ export function ReviewSurface({
       history,
       openDiffSearch,
       showCommentsTab,
+      toggleSidebar,
       toggleWordWrap,
     ],
   );
@@ -1266,6 +1559,7 @@ export function ReviewSurface({
     activeSearchMatch: activeDiffSearchMatch,
     agentId: snapshot.walkthrough.agent,
     agentLabel: getAgentLabel(snapshot.walkthrough.agent),
+    codeEditingStore: desktop?.codeEditingStore,
     codeQualityFindings: snapshot.codeQualityFindings,
     collapsed,
     comments: reviewComments,
@@ -1274,9 +1568,11 @@ export function ReviewSurface({
     diffStyle: controlledPreferences?.diffLayout?.value ?? snapshot.preferences.diffStyle,
     disableWorkerPool: desktop?.disableCodeViewWorkerPool ?? true,
     expandedReviewKeys,
+    expandUnchanged: snapshot.preferences.expandUnchanged,
     focusCommentId,
     focusCommentRequest,
     gitIdentity,
+    highlighterOptions: getCodeHighlighterOptions(desktop?.codeTheme),
     hunkNavigation,
     initialMarkdownPreviewSectionIds,
     isReadOnly: !canComment,
@@ -1287,30 +1583,40 @@ export function ReviewSurface({
     onCommentDraftChange: updateActiveReviewCommentDraft,
     onCreateComment: createComment,
     onDeleteComment: deleteComment,
+    onFindDefinitions: desktop?.onFindDefinitions,
     onLoadImageContent: content?.onLoadImageContent,
     onLoadSection: content?.onLoadSection,
-    onLoadSectionContents: content?.resolveSectionContents,
+    onLoadSectionContents: content?.onLoadSectionContents ?? content?.resolveSectionContents,
+    onOpenDefinition: desktop?.onOpenDefinition,
     onOpenFile: desktop?.onOpenFile,
+    onReady: desktop?.onReady,
     onRefreshMarkdown: content?.onRefreshMarkdown,
     onResolveThread: resolveDiscussion ?? noop,
     onSaveCommentEdit: updateExistingReviewComment,
     onSelectPathFromScroll: noop,
     onSubmitComment: submitComment,
     onToggleCollapsed: toggleCollapsed,
-    onToggleViewed: toggleViewed,
+    onToggleViewed: desktop?.onToggleViewed ?? toggleViewed,
     onUpdateComment: updateComment,
     onUpdateSourceDescription: sourceNavigation?.onUpdateDescription,
     onUpdateSourceTitle: sourceNavigation?.onUpdateTitle,
     onUploadSourceDescriptionAsset: sourceNavigation?.onUploadDescriptionAsset,
+    renderMarkdownAs: snapshot.preferences.renderMarkdownAs,
     searchQuery: diffSearchQuery,
     showWhitespace: snapshot.preferences.showWhitespace,
     source: snapshot.repository.source,
+    sourceDescriptionAssetUrls: desktop?.descriptionAssetUrls,
     supportsReviewCommentActions: submitReviewComment != null,
     theme: snapshot.preferences.theme,
     viewed,
     wordWrap,
   };
   const source = snapshot.repository.source;
+  const showDesktopCommitButton =
+    sidebarMode === 'tree' &&
+    source.type === 'working-tree' &&
+    snapshot.files.length > 0 &&
+    desktop?.commit != null;
   const emptySourceDetail = getEmptySourceDetail(source, snapshot.repository.root);
   const hasDiffSearchQuery = diffSearchQuery.trim().length > 0;
   const sourceMergeState = source.type === 'pull-request' ? source.mergeState : undefined;
@@ -1322,15 +1628,29 @@ export function ReviewSurface({
       <PullRequestMergeStatusBadge mergeState={sourceMergeState} />
     ) : null;
   const sourceDescriptionActions =
-    (reviewSession || sourceNavigation?.onClosePullRequest) && source.type === 'pull-request' ? (
+    (reviewSession ||
+      sourceNavigation?.onClosePullRequest ||
+      sourceNavigation?.onMarkPullRequestReady) &&
+    source.type === 'pull-request' ? (
       <PullRequestReviewButtons
-        disabled={pullRequestReviewSubmitting != null || pullRequestCloseSubmitting}
+        disabled={
+          pullRequestReviewSubmitting != null ||
+          pullRequestCloseSubmitting ||
+          pullRequestReadySubmitting
+        }
+        draftScope={reviewSession?.draftScope}
         hasPendingComments={
           getPendingPullRequestReviewComments(localReviewComments, activeReviewCommentDraftState)
             .length > 0
         }
+        key={reviewSession?.draftScope}
         onClosePullRequest={sourceNavigation?.onClosePullRequest ? closePullRequest : undefined}
+        onMarkPullRequestReady={
+          sourceNavigation?.onMarkPullRequestReady ? markPullRequestReady : undefined
+        }
         onSubmitReview={reviewSession ? submitReview : undefined}
+        reviewedBase={source.baseSha}
+        reviewedHead={source.headSha}
         reviewStatus={source.reviewStatus}
         showCommentReview={source.provider === 'github' || source.host === 'github.com'}
       >
@@ -1366,6 +1686,7 @@ export function ReviewSurface({
     source.type === 'pull-request' ? (
       <PullRequestSourceDescription
         actions={sourceDescriptionActions}
+        descriptionAssetUrls={desktop?.descriptionAssetUrls}
         footer={sourceDescriptionFooter}
         keymap={keymap}
         onUpdateDescription={sourceNavigation?.onUpdateDescription}
@@ -1437,6 +1758,7 @@ export function ReviewSurface({
   const reviewModes = [
     {
       icon: <Path aria-hidden size={14} weight="bold" />,
+      indicator: walkthrough?.unread ? <span aria-hidden className="review-mode-dot" /> : undefined,
       label: 'Walkthrough',
       value: 'walkthrough',
     },
@@ -1451,6 +1773,15 @@ export function ReviewSurface({
             icon: <ClockCounterClockwise aria-hidden size={14} weight="bold" />,
             label: 'History',
             value: 'history' as const,
+          },
+        ]
+      : []),
+    ...(desktop?.reviewRequests
+      ? [
+          {
+            icon: <GitPullRequest aria-hidden size={14} weight="bold" />,
+            label: desktop.reviewRequests.label,
+            value: 'pull-requests' as const,
           },
         ]
       : []),
@@ -1505,14 +1836,21 @@ export function ReviewSurface({
       />
       <div
         className={`app-shell share-shell review-surface${desktop ? ' merge-request-shell' : ''}${
-          desktop?.isWindowFullscreen ? ' window-fullscreen' : ''
-        }${sidebarCollapsed ? ' sidebar-collapsed' : ''}`}
+          commandBarVisible ? ' command-bar-open' : ''
+        }${desktop?.isWindowFullscreen ? ' window-fullscreen' : ''}${
+          sidebarCollapsed === null ? ' sidebar-auto' : sidebarCollapsed ? ' sidebar-collapsed' : ''
+        }`}
+        data-sidebar-position={sidebarPosition}
         data-theme={shellTheme}
-        style={
-          sidebarCollapsed
-            ? undefined
-            : { gridTemplateColumns: `${sidebarWidth}px 0 minmax(0, 1fr)` }
-        }
+        style={{
+          ...getCodeThemeStyle(desktop?.codeTheme),
+          gridTemplateColumns:
+            sidebarCollapsed !== false
+              ? undefined
+              : sidebarPosition === 'right'
+                ? `minmax(0, 1fr) 0 ${sidebarWidth}px`
+                : `${sidebarWidth}px 0 minmax(0, 1fr)`,
+        }}
       >
         <ReviewTopBar
           actions={topBarActions}
@@ -1533,19 +1871,20 @@ export function ReviewSurface({
                     target="_blank"
                     title={`Open ${sourceLabel} in ${providerLabel}`}
                   >
-                    <span>{sourceLabel}</span>
+                    <span className="review-top-bar-source-label">{sourceLabel}</span>
                     <ArrowSquareOut aria-hidden size={14} weight="bold" />
                   </a>
                 ) : (
-                  <span className="review-top-bar-source">{sourceLabel}</span>
-                )
+                  <span className="review-top-bar-source">
+                    <span className="review-top-bar-source-label">{sourceLabel}</span>
+                  </span>
               ) : null}
             </>
           }
           mode={sidebarMode}
           modes={reviewModes}
           onModeChange={changeSidebarMode}
-          onToggleSidebar={() => setSidebarCollapsed((current) => !current)}
+          onToggleSidebar={toggleSidebar}
           repository={
             repositoryLinkUrl ? (
               <a
@@ -1561,14 +1900,16 @@ export function ReviewSurface({
             )
           }
           repositoryTooltip={snapshot.repository.root}
-          sidebarCollapsed={sidebarCollapsed}
+          sidebarCollapsed={sidebarCollapsed ?? false}
+          sidebarPosition={sidebarPosition}
+          sourceMenu={desktop?.sourceMenu}
           toggleTitle={`${sidebarCollapsed ? 'Expand' : 'Collapse'} sidebar (${getShortcutLabel(
             keymap,
             'toggleSidebar',
           )})`}
         />
         {desktop?.beforeContent}
-        {reviewDrafts ? (
+        {reviewDrafts && !desktop?.isSwitchingSource ? (
           <div className="review-action-bar">
             <CopyCommentsButton
               actionLabel={copyPendingCommentsLabel}
@@ -1592,91 +1933,148 @@ export function ReviewSurface({
           visible={diffSearchVisible}
         />
         <aside className="squircle sidebar">
-          {sidebarMode === 'tree' || sidebarMode === 'history' ? (
-            <div className="sidebar-search-row">
-              <input
-                aria-label="Filter changed files"
-                className="sidebar-search"
-                onChange={(event) =>
-                  (sidebarMode === 'history' ? setHistorySearchQuery : setFileSearchQuery)(
-                    event.currentTarget.value,
-                  )
-                }
-                placeholder={sidebarMode === 'history' ? 'Filter history' : 'Filter files'}
-                spellCheck={false}
-                type="search"
-                value={sidebarMode === 'history' ? historySearchQuery : fileSearchQuery}
-              />
-            </div>
-          ) : null}
-          {sidebarMode === 'history' && history ? (
-            <HistorySidebar
-              currentSource={history.currentSource}
-              entries={history.entries}
-              hasMore={history.hasMore}
-              historySource={
-                history.historySource ?? history.pullRequestSource ?? history.branchSource ?? null
-              }
-              loading={history.loading}
-              onLoadMore={history.onLoadMore}
-              onSelectSource={history.onSelectSource}
-              searchQuery={historySearchQuery}
-            />
-          ) : sidebarMode === 'tree' ? (
-            <ReviewFileTree
-              files={visibleFiles}
-              onActivatePath={activateTreePath}
-              reloadDeltaPaths={desktop?.reloadDeltaPaths}
-              selectedPath={visibleSelectedPath}
-              showWhitespace={snapshot.preferences.showWhitespace}
-              viewed={viewed}
-            />
-          ) : sidebarMode === 'comments' ? (
-            <SidebarGeneralCommentList
-              comments={generalComments}
-              focusedCommentId={focusedGeneralCommentId}
-              onActivateComment={activateGeneralComment}
-            />
-          ) : walkthroughReady ? (
-            <NarrativeSidebar
-              allowCommit={walkthrough?.commit != null}
-              files={visibleFiles}
-              navigation={navigation}
-              onShareWalkthrough={walkthrough?.onShare}
-              showWhitespace={snapshot.preferences.showWhitespace}
-              walkthrough={sharedWalkthrough}
-            />
-          ) : (
-            <div className="sidebar-walkthrough-status-shell">
-              <div
-                className={`sidebar-walkthrough-status${walkthroughFailed ? '' : ' codex'}`}
-                title={walkthroughStatusDescription ?? undefined}
-              >
-                {walkthrough?.progress ? (
-                  walkthrough.progress
-                ) : walkthroughFailed ? (
-                  <strong>{walkthroughStatusTitle}</strong>
-                ) : (
-                  <WalkthroughProgress
-                    phase={null}
-                    responseLabelIndex={0}
-                    stageRevision={walkthroughProgressRevision}
+          {sidebarMode === 'pull-requests' ? null : (
+            <>
+              {sidebarMode === 'tree' || sidebarMode === 'history' ? (
+                <div className="sidebar-search-row">
+                  <input
+                    aria-label="Filter changed files"
+                    className="sidebar-search"
+                    onChange={(event) =>
+                      (sidebarMode === 'history' ? setHistorySearchQuery : setFileSearchQuery)(
+                        event.currentTarget.value,
+                      )
+                    }
+                    placeholder={sidebarMode === 'history' ? 'Filter history' : 'Filter files'}
+                    spellCheck={false}
+                    type="search"
+                    value={sidebarMode === 'history' ? historySearchQuery : fileSearchQuery}
                   />
-                )}
-                {walkthroughStatusDescription ? <span>{walkthroughStatusDescription}</span> : null}
-              </div>
-            </div>
+                </div>
+              ) : null}
+              {sidebarMode === 'history' && history ? (
+                <HistorySidebar
+                  currentSource={history.currentSource}
+                  entries={history.entries}
+                  hasMore={history.hasMore}
+                  historySource={
+                    history.historySource ??
+                    history.pullRequestSource ??
+                    history.branchSource ??
+                    null
+                  }
+                  loading={history.loading}
+                  onLoadMore={history.onLoadMore}
+                  onSelectSource={history.onSelectSource}
+                  searchQuery={historySearchQuery}
+                />
+              ) : sidebarMode === 'tree' ? (
+                <ReviewFileTree
+                  files={visibleFiles}
+                  onActivatePath={activateTreePath}
+                  reloadDeltaPaths={desktop?.reloadDeltaPaths}
+                  scrollSelectedPathIntoView={content?.initialScrollTarget != null}
+                  selectedPath={visibleSelectedPath}
+                  showWhitespace={snapshot.preferences.showWhitespace}
+                  viewed={viewed}
+                />
+              ) : sidebarMode === 'comments' ? (
+                <SidebarGeneralCommentList
+                  comments={generalComments}
+                  focusedCommentId={focusedGeneralCommentId}
+                  onActivateComment={activateGeneralComment}
+                />
+              ) : walkthroughReady ? (
+                <NarrativeSidebar
+                  allowCommit={walkthrough?.commit != null}
+                  files={visibleFiles}
+                  navigation={navigation}
+                  onShareWalkthrough={walkthrough?.onShare}
+                  showWhitespace={snapshot.preferences.showWhitespace}
+                  walkthrough={sharedWalkthrough}
+                />
+              ) : (
+                <div className="sidebar-walkthrough-status-shell">
+                  <div
+                    className={`sidebar-walkthrough-status${walkthroughFailed ? '' : ' codex'}`}
+                    title={walkthroughStatusDescription ?? undefined}
+                  >
+                    {walkthrough?.progress ? (
+                      walkthrough.progress
+                    ) : walkthroughFailed ? (
+                      <strong>{walkthroughStatusTitle}</strong>
+                    ) : (
+                      <WalkthroughProgress
+                        phase={null}
+                        responseLabelIndex={0}
+                        stageRevision={walkthroughProgressRevision}
+                      />
+                    )}
+                    {walkthroughStatusDescription ? (
+                      <span>{walkthroughStatusDescription}</span>
+                    ) : null}
+                  </div>
+                </div>
+              )}
+              {sidebarMode !== 'comments' && sidebarMode !== 'history' ? (
+                <DiffSummaryFooter
+                  files={visibleFiles}
+                  loading={desktop?.isSwitchingSource}
+                  showWhitespace={snapshot.preferences.showWhitespace}
+                >
+                  {showDesktopCommitButton && desktop.commit ? (
+                    <Button
+                      aria-label={desktop.commit.open ? 'Show file tree' : 'Open commit view'}
+                      className="sidebar-commit-button"
+                      onClick={desktop.commit.onToggle}
+                      type="button"
+                    >
+                      {desktop.commit.open ? 'Tree' : 'Commit'}
+                    </Button>
+                  ) : null}
+                </DiffSummaryFooter>
+              ) : null}
+            </>
           )}
-          {sidebarMode !== 'comments' && sidebarMode !== 'history' ? (
-            <DiffSummaryFooter
-              files={visibleFiles}
-              showWhitespace={snapshot.preferences.showWhitespace}
-            />
-          ) : null}
+          {desktop?.reviewRequests?.sidebar}
+          {desktop?.sidebarFooter}
         </aside>
         <div aria-hidden className="sidebar-resizer" onPointerDown={resizeSidebar} />
         <main className="review codiff-web-review">
-          {sidebarMode === 'comments' ? (
+          {sidebarMode === 'pull-requests' && desktop?.reviewRequests?.error ? (
+            <div className="empty-state">
+              <div className="empty-panel squircle" role="alert">
+                <strong>Could not open {getSourceLabel(desktop.reviewRequests.error.source)}</strong>
+                <p>
+                  {desktop.reviewRequests.error.message.replace(
+                    /^Error invoking remote method '[^']+': Error: /,
+                    '',
+                  )}
+                </p>
+                <div className="empty-panel-actions">
+                  {desktop.reviewRequests.onRetryError ? (
+                    <Button onClick={desktop.reviewRequests.onRetryError} type="button">
+                      Retry
+                    </Button>
+                  ) : null}
+                  {desktop.reviewRequests.onDismissError ? (
+                    <Button onClick={desktop.reviewRequests.onDismissError} type="button">
+                      Dismiss
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ) : desktop?.commit?.open ? (
+            <CommitView
+              branch={desktop.commit.branch}
+              draft={desktop.commit.draft}
+              model={desktop.commit.model}
+              onCommit={desktop.commit.onCommit}
+              onCommitOutput={desktop.commit.onCommitOutput}
+              onUpdateMessage={desktop.commit.onUpdateMessage}
+            />
+          ) : sidebarMode === 'comments' ? (
             <MergeRequestCommentsView
               canComment={comments?.general?.onCreate != null}
               commenting={commenting}
@@ -1701,8 +2099,33 @@ export function ReviewSurface({
               submitting={generalCommentSubmitting}
               threads={generalCommentThreads}
             />
-          ) : sidebarMode === 'tree' || sidebarMode === 'history' ? (
-            snapshot.files.length === 0 ? (
+          ) : sidebarMode === 'tree' ||
+            sidebarMode === 'history' ||
+            sidebarMode === 'pull-requests' ? (
+            source.type === 'pull-request' && visibleFiles.length === 0 ? (
+              <div className="review-request-empty">
+                <PullRequestSourceDescription
+                  actions={sourceDescriptionActions}
+                  descriptionAssetUrls={desktop?.descriptionAssetUrls}
+                  footer={sourceDescriptionFooter}
+                  key={source.url}
+                  keymap={keymap}
+                  onUpdateDescription={sourceNavigation?.onUpdateDescription}
+                  onUpdateTitle={sourceNavigation?.onUpdateTitle}
+                  onUploadDescriptionAsset={sourceNavigation?.onUploadDescriptionAsset}
+                  source={source}
+                />
+                <p>
+                  {snapshot.files.length === 0
+                    ? getEmptySourceTitle(source)
+                    : hasDiffSearchQuery
+                      ? 'No matches in diffs'
+                      : fileSearchQuery
+                        ? 'No matching files'
+                        : 'Whitespace-only changes hidden'}
+                </p>
+              </div>
+            ) : snapshot.files.length === 0 ? (
               <div className="empty-state">
                 <div className="empty-panel squircle">
                   <strong>{getEmptySourceTitle(source)}</strong>
@@ -1761,13 +2184,24 @@ export function ReviewSurface({
           ) : walkthroughFailed ? (
             <div className="empty-state">
               <div className="empty-panel squircle">
-                <strong>{walkthroughStatusTitle}</strong>
-                <p>{walkthroughStatusDescription}</p>
-                <div className="empty-panel-actions">
-                  <button onClick={requestWalkthrough} type="button">
-                    Try again
-                  </button>
-                </div>
+                {walkthrough?.error?.code && unavailableAgentByCode[walkthrough.error.code] ? (
+                  <AgentUnavailablePanel
+                    agentLabel={getAgentLabel(unavailableAgentByCode[walkthrough.error.code])}
+                    onRetry={requestWalkthrough}
+                    onShowFiles={() => changeSidebarMode('tree')}
+                    reason={walkthrough.error.reason}
+                  />
+                ) : (
+                  <>
+                    <strong>{walkthroughStatusTitle}</strong>
+                    <p>{walkthroughStatusDescription}</p>
+                    <div className="empty-panel-actions">
+                      <button onClick={requestWalkthrough} type="button">
+                        Try again
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           ) : (

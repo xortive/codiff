@@ -12,15 +12,20 @@ import {
 import type { GitSha } from '../../core/types.ts';
 
 const require = createRequire(import.meta.url);
-const { findMatchingWindowIdentity, getWindowIdentity, getWindowIdentityForRepositoryState } =
-  require('../window-identity.cjs') as {
-    findMatchingWindowIdentity: (
-      identity: { key: string } | null,
-      existingIdentities: ReadonlyMap<number, { key: string } | null>,
-    ) => number | null;
-    getWindowIdentity: typeof import('../window-identity.cjs').getWindowIdentity;
-    getWindowIdentityForRepositoryState: typeof import('../window-identity.cjs').getWindowIdentityForRepositoryState;
-  };
+const {
+  findMatchingWindowIdentity,
+  getWindowIdentity,
+  getWindowIdentityForRepositoryState,
+  storeResolvedWindowState,
+} = require('../window-identity.cjs') as {
+  findMatchingWindowIdentity: (
+    identity: { key: string } | null,
+    existingIdentities: ReadonlyMap<number, { key: string } | null>,
+  ) => number | null;
+  getWindowIdentity: typeof import('../window-identity.cjs').getWindowIdentity;
+  getWindowIdentityForRepositoryState: typeof import('../window-identity.cjs').getWindowIdentityForRepositoryState;
+  storeResolvedWindowState: typeof import('../window-identity.cjs').storeResolvedWindowState;
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -414,4 +419,50 @@ test('window identity matching requires exact identity matches', () => {
   expect(findMatchingWindowIdentity(null, new Map([[1, { key: 'repo-a\0working-tree' }]]))).toBe(
     null,
   );
+});
+
+test('retargeting one viewport allows duplicate working-tree identities', () => {
+  const existingWorkingTreeIdentity = {
+    key: '/repo\0working-tree',
+    repositoryRoot: '/repo',
+    sourceKey: 'working-tree',
+  };
+  const identities = new Map([
+    [
+      1,
+      {
+        key: '/repo\0pull-request:example/repo#12',
+        repositoryRoot: '/repo',
+        sourceKey: 'pull-request:example/repo#12',
+      },
+    ],
+    [2, existingWorkingTreeIdentity],
+  ]);
+  const launchOptions = new Map([
+    [1, { repositoryPathProvided: true, walkthrough: false }],
+    [
+      2,
+      {
+        repositoryPathProvided: true,
+        source: { type: 'working-tree' as const },
+        walkthrough: false,
+      },
+    ],
+  ]);
+  const repositories = new Map([
+    [1, '/repo'],
+    [2, '/repo'],
+  ]);
+
+  const identity = storeResolvedWindowState(
+    1,
+    { root: '/repo', source: { type: 'working-tree' } },
+    { identities, launchOptions, repositories },
+  );
+
+  expect(identity?.sourceKey).toBe('working-tree');
+  expect(identities.get(1)?.sourceKey).toBe('working-tree');
+  expect(identities.get(2)).toBe(existingWorkingTreeIdentity);
+  expect(launchOptions.get(1)?.source).toEqual({ type: 'working-tree' });
+  expect(findMatchingWindowIdentity(identity, identities)).toBe(1);
 });

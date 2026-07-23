@@ -2057,7 +2057,7 @@ function ReviewCommentThreadGroup({
     onReplyToThread(threadId, lastComment);
   }, [lastComment, onReplyToThread, threadId]);
 
-  const handleResolve = useCallback(() => {
+  const handleResolve = () => {
     if (!threadId || resolving) {
       return;
     }
@@ -2074,7 +2074,7 @@ function ReviewCommentThreadGroup({
           threadId,
         });
       });
-  }, [effectiveThreadResolved, onResolveThread, resolving, threadId, threadResolved]);
+  };
 
   const threadContent = (
     <>
@@ -2632,7 +2632,6 @@ export function ReviewCodeView({
   onFindDefinitions,
   onLoadImageContent,
   onLoadSection,
-  onLoadSectionContents,
   onOpenDefinition,
   onOpenFile,
   onReady,
