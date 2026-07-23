@@ -14,6 +14,7 @@ import { Button } from './Button.tsx';
 import { DiffSummaryFooter } from './DiffSummaryFooter.tsx';
 import { ReviewFileTree } from './FileTree.tsx';
 import { HistorySidebar } from './HistorySidebar.tsx';
+import { ReviewModeControl, type ReviewModeItem } from './ReviewModeControl.tsx';
 import { NarrativeSidebar } from './walkthrough/NarrativeSidebar.tsx';
 import type { NarrativeNavigation } from './walkthrough/useNarrativeNavigation.ts';
 import { WalkthroughProgress } from './walkthrough/WalkthroughProgress.tsx';
@@ -29,10 +30,12 @@ export function Sidebar({
   historySource,
   keymap,
   mode,
+  modes,
   narrativeNavigation,
   narrativeWalkthrough,
   onActivatePath,
   onLoadMoreHistory,
+  onModeChange,
   onRetryWalkthrough,
   onSearchQueryChange,
   onSelectSource,
@@ -59,10 +62,12 @@ export function Sidebar({
   historySource: ReviewSource | null;
   keymap: CodiffKeymap;
   mode: SidebarMode;
+  modes: ReadonlyArray<ReviewModeItem<SidebarMode>>;
   narrativeNavigation: NarrativeNavigation;
   narrativeWalkthrough: NarrativeWalkthrough | null;
   onActivatePath: (path: string) => void;
   onLoadMoreHistory: () => void;
+  onModeChange: (mode: SidebarMode) => void;
   onRetryWalkthrough?: () => void;
   onSearchQueryChange: (query: string) => void;
   onSelectSource: (source: ReviewSource) => void;
@@ -105,18 +110,21 @@ export function Sidebar({
 
   return (
     <>
-      <div className="sidebar-search-row">
-        <input
-          aria-label="Filter changed files"
-          className="sidebar-search"
-          onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
-          placeholder={mode === 'history' ? 'Filter history' : 'Filter files'}
-          ref={searchInputRef}
-          spellCheck={false}
-          type="search"
-          value={searchQuery}
-        />
-      </div>
+      <ReviewModeControl mode={mode} modes={modes} onModeChange={onModeChange} />
+      {mode === 'tree' ? (
+        <div className="sidebar-search-row">
+          <input
+            aria-label="Filter changed files"
+            className="sidebar-search"
+            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
+            placeholder="Filter files"
+            ref={searchInputRef}
+            spellCheck={false}
+            type="search"
+            value={searchQuery}
+          />
+        </div>
+      ) : null}
       {mode === 'history' ? (
         <HistorySidebar
           currentSource={currentSource}

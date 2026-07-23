@@ -261,12 +261,10 @@ export function useAppReviewComments({
   );
 
   const askCodex = useCallback(
-    (commentId: string) => {
+    (comment: ReviewComment) => {
       const currentState = stateRef.current;
-      const comment = reviewCommentsRef.current.find((candidate) => candidate.id === commentId);
       if (
         !currentState ||
-        !comment ||
         comment.body.trim().length === 0 ||
         comment.codexReply?.status === 'loading'
       ) {
@@ -313,7 +311,7 @@ export function useAppReviewComments({
           });
         });
     },
-    [agentId, reviewCommentsRef, stateRef, updateCodexReply],
+    [agentId, stateRef, updateCodexReply],
   );
 
   const submitPullRequestComment = useCallback(

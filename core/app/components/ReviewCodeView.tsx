@@ -297,7 +297,7 @@ function CodeViewHeader({
     walkthroughNote,
   } = meta;
   const canOpenFile = file.status !== 'deleted';
-  const canLoadSection = shouldLoadDiffSectionContents(section);
+  const canLoadSection = onLoadSection != null && shouldLoadDiffSectionContents(section);
   const directoryEnd = file.path.lastIndexOf('/') + 1;
 
   return (
@@ -338,7 +338,7 @@ function CodeViewHeader({
               <span className="codiff-file-name">{file.path.slice(directoryEnd)}</span>
             </span>
             <CopyFilePathButton path={file.path} />
-            {!readOnly && onOpenFile ? (
+            {onOpenFile ? (
               <button
                 aria-label={`Open ${file.path} in editor`}
                 className="codiff-open-file-button"
@@ -1401,7 +1401,7 @@ function ReviewCommentEditor({
   focusEditorRef: (node: MarkdownEditorHandle | null) => void;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -1542,9 +1542,9 @@ function ReviewCommentEditor({
   const handleAskCodex = useCallback(() => {
     const flushed = flushDraft();
     if (onAskCodex && canAskCodexForComment(flushed)) {
-      onAskCodex(comment.id);
+      onAskCodex(flushed);
     }
-  }, [comment.id, flushDraft, onAskCodex]);
+  }, [flushDraft, onAskCodex]);
 
   const handleSubmitComment = useCallback(() => {
     const flushed = flushDraft();
@@ -2006,7 +2006,7 @@ function ReviewCommentThreadGroup({
   focusEditorRef: (node: MarkdownEditorHandle | null) => void;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -2178,7 +2178,7 @@ function ReviewAnnotation({
   focusCommentRequest: number;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -2693,7 +2693,7 @@ export function ReviewCodeView({
   keymap: CodiffKeymap;
   loadingSectionIds: ReadonlySet<string>;
   onActiveBlockChange?: (blockId: string) => void;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCreateComment: (comment: Omit<ReviewComment, 'body' | 'id'>) => void;
   onDeleteComment: (commentId: string) => void;

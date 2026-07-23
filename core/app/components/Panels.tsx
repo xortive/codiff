@@ -521,7 +521,7 @@ function PullRequestReviewAction({
   hasPendingComments?: boolean;
   icon: ReactNode;
   label: string;
-  onSubmitReview: (
+  onSubmitReview?: (
     event: PullRequestReviewEvent,
     body?: string,
     summary?: ReviewSummaryDraft,
@@ -783,14 +783,18 @@ export function PullRequestReviewButtons({
   const approveBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'APPROVE');
   const commentBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'COMMENT');
   const requestChangesBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'REQUEST_CHANGES');
+  const canSubmitReview = onSubmitReview != null;
   const closeStatus = reviewStatus?.close;
   const closeVisible = onClosePullRequest && closeStatus && closeStatus.disabled !== true;
   const markReadyStatus = reviewStatus?.markReady;
   const markReadyVisible =
     onMarkPullRequestReady && markReadyStatus && markReadyStatus.disabled !== true;
-  const commentVisible = showCommentReview && !commentBlocked;
+  const commentVisible = canSubmitReview && showCommentReview && !commentBlocked;
   const hasReviewActions =
-    commentVisible || !approveBlocked || !requestChangesBlocked || markReadyVisible || closeVisible;
+    commentVisible ||
+    (canSubmitReview && (!approveBlocked || !requestChangesBlocked)) ||
+    markReadyVisible ||
+    closeVisible;
   if (!hasReviewActions && !children) {
     return null;
   }
@@ -816,13 +820,13 @@ export function PullRequestReviewButtons({
             />
           }
           label="Comment"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'COMMENT', 'Submit review comments')}
         />
       ) : null}
-      {!approveBlocked ? (
+      {canSubmitReview && !approveBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
           draftScope={draftScope}
@@ -831,13 +835,13 @@ export function PullRequestReviewButtons({
             <Check aria-hidden className="review-submit-icon approve" size={15} weight="bold" />
           }
           label="Approve"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'APPROVE', 'Approve review')}
         />
       ) : null}
-      {!requestChangesBlocked ? (
+      {canSubmitReview && !requestChangesBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
           draftScope={draftScope}
@@ -851,7 +855,7 @@ export function PullRequestReviewButtons({
             />
           }
           label="Request Changes"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(
