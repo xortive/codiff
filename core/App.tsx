@@ -11,7 +11,6 @@ import {
   defaultLaunchOptions,
   defaultTerminalHelperStatus,
   getAgentLabel,
-  HISTORY_PAGE_SIZE,
 } from './lib/app-constants.ts';
 import type { RepositoryLoadError } from './lib/app-types.ts';
 import { sortFiles } from './lib/files.ts';
@@ -28,7 +27,6 @@ import type {
   CodiffLaunchOptions,
   CodiffMarkdownDocument,
   GitIdentity,
-  HistoryEntry,
   NarrativeWalkthroughResult,
   TerminalHelperStatus,
 } from './types.ts';
@@ -58,10 +56,11 @@ export default function App({
   const [configLoaded, setConfigLoaded] = useState(initialConfig != null);
   const [features, setFeatures] = useState<CodiffFeatureFlags>(defaultFeatures);
   const [gitIdentity, setGitIdentity] = useState<GitIdentity | null>(null);
-  const [history, setHistory] = useState<ReadonlyArray<HistoryEntry>>([]);
+  const [gitIdentityReady, setGitIdentityReady] = useState(false);
   const [launchOptions, setLaunchOptions] = useState<CodiffLaunchOptions>(
     () => initialLaunchOptions ?? defaultLaunchOptions,
   );
+  const [launchOptionsLoaded, setLaunchOptionsLoaded] = useState(initialLaunchOptions != null);
   const [loadError, setLoadError] = useState<RepositoryLoadError | null>(null);
   const [planDocument, setPlanDocument] = useState<CodiffMarkdownDocument | null>(null);
   const [planLoadError, setPlanLoadError] = useState<string | null>(null);
@@ -72,97 +71,146 @@ export default function App({
   const [terminalHelperStatus, setTerminalHelperStatus] = useState<TerminalHelperStatus>(
     defaultTerminalHelperStatus,
   );
+  const [walkthroughLoading, setWalkthroughLoading] = useState(false);
   const [walkthroughResult, setWalkthroughResult] = useState<NarrativeWalkthroughResult>();
   const [walkthroughFileError, setWalkthroughFileError] = useState<WalkthroughFileError | null>(
     null,
   );
 
-  const loadRepository = useCallback(async (options: CodiffLaunchOptions) => {
-    const reloadSelection = consumeReloadSelection();
-    const loadedState = await window.codiff.getRepositoryState(
-      resolveReloadSourceForLaunch(reloadSelection, options),
-    );
-    const nextState = { ...loadedState, files: sortFiles(loadedState.files) };
-    const bootstrap = resolveRepositoryReviewBootstrap({
-      launchOptions: options,
-      reloadSelection,
-      state: nextState,
-    });
-    const nextHistory = await window.codiff.getRepositoryHistory(
-      HISTORY_PAGE_SIZE,
-      bootstrap.historySource ?? undefined,
-    );
-    const shouldLoadWalkthrough = Boolean(options.walkthrough || options.walkthroughFile);
-    const result = shouldLoadWalkthrough
-      ? await window.codiff.getNarrativeWalkthrough(
-          nextState.source,
-          bootstrap.forceInitialWalkthrough ? { force: true } : undefined,
-        )
-      : undefined;
-
-    setHistory(nextHistory.entries);
-    setWalkthroughResult(result);
-    if (options.walkthroughFile && result?.status === 'unavailable') {
-      setRepositoryBootstrap({ ...bootstrap, sidebarMode: 'history' });
-      setWalkthroughFileError({ path: options.walkthroughFile, reason: result.reason });
-    } else {
-      setRepositoryBootstrap(bootstrap);
-      setWalkthroughFileError(null);
-    }
-    setLoadError(null);
-  }, []);
-
   useEffect(() => {
     let canceled = false;
-    let loadingPlan = false;
-
-    const load = async () => {
-      const options = initialLaunchOptions ?? (await window.codiff.getLaunchOptions());
-      if (canceled) {
-        return;
+    const loadOptionalBootstrap = () => {
+      if (!initialConfig) {
+        void window.codiff.getConfig().then(
+          (nextConfig) => {
+            if (!canceled) {
+              setConfig(nextConfig);
+              setConfigLoaded(true);
+            }
+          },
+          () => {
+            if (!canceled) {
+              setConfigLoaded(true);
+            }
+          },
+        );
       }
-      setLaunchOptions(options);
-
-      const [nextConfig, nextFeatures, nextAgentSkillStatus, nextTerminalHelperStatus] =
-        await Promise.all([
-          initialConfig ? Promise.resolve(initialConfig) : window.codiff.getConfig(),
-          window.codiff.getFeatureFlags(),
-          window.codiff.getAgentSkillStatus().catch(() => defaultAgentSkillStatus),
-          window.codiff.getTerminalHelperStatus().catch(() => defaultTerminalHelperStatus),
-        ]);
-      if (canceled) {
-        return;
-      }
-      setConfig(nextConfig);
-      setConfigLoaded(true);
-      setFeatures(nextFeatures);
-      setAgentSkillStatus(nextAgentSkillStatus);
-      setTerminalHelperStatus(nextTerminalHelperStatus);
-
-      if (options.planFile) {
-        loadingPlan = true;
-        const document = await window.codiff.getMarkdownDocument({
-          kind: 'plan',
-          path: options.planFile,
-        });
-        if (!canceled) {
-          setPlanDocument(document);
-          setPlanLoadError(null);
-        }
-        return;
-      }
-      await loadRepository(options);
+      void window.codiff.getFeatureFlags().then(
+        (nextFeatures) => {
+          if (!canceled) {
+            setFeatures(nextFeatures);
+          }
+        },
+        () => {},
+      );
+      void window.codiff.getAgentSkillStatus().then(
+        (nextStatus) => {
+          if (!canceled) {
+            setAgentSkillStatus(nextStatus);
+          }
+        },
+        () => {},
+      );
+      void window.codiff.getTerminalHelperStatus().then(
+        (nextStatus) => {
+          if (!canceled) {
+            setTerminalHelperStatus(nextStatus);
+          }
+        },
+        () => {},
+      );
     };
 
-    load().catch((error: unknown) => {
-      if (!canceled) {
-        if (loadingPlan) {
-          setPlanLoadError(error instanceof Error ? error.message : String(error));
-        } else {
+    void (initialLaunchOptions
+      ? Promise.resolve(initialLaunchOptions)
+      : window.codiff.getLaunchOptions()
+    ).then(
+      (options) => {
+        if (canceled) {
+          return;
+        }
+        setLaunchOptions(options);
+        setLaunchOptionsLoaded(true);
+        loadOptionalBootstrap();
+
+        if (options.planFile) {
+          void window.codiff
+            .getMarkdownDocument({ kind: 'plan', path: options.planFile })
+            .then((document) => {
+              if (!canceled) {
+                setPlanDocument(document);
+                setPlanLoadError(null);
+              }
+            })
+            .catch((error: unknown) => {
+              if (!canceled) {
+                setPlanLoadError(error instanceof Error ? error.message : String(error));
+              }
+            });
+          return;
+        }
+
+        const reloadSelection = consumeReloadSelection();
+        void window.codiff
+          .getRepositoryState(resolveReloadSourceForLaunch(reloadSelection, options))
+          .then((loadedState) => {
+            if (canceled) {
+              return;
+            }
+            const state = { ...loadedState, files: sortFiles(loadedState.files) };
+            const bootstrap = resolveRepositoryReviewBootstrap({
+              launchOptions: options,
+              reloadSelection,
+              state,
+            });
+            setRepositoryBootstrap(bootstrap);
+            setLoadError(null);
+
+            if (!options.walkthrough && !options.walkthroughFile) {
+              setWalkthroughLoading(false);
+              setWalkthroughResult(undefined);
+              setWalkthroughFileError(null);
+              return;
+            }
+
+            setWalkthroughLoading(true);
+            void window.codiff
+              .getNarrativeWalkthrough(
+                state.source,
+                bootstrap.forceInitialWalkthrough ? { force: true } : undefined,
+              )
+              .catch(
+                (error: unknown): NarrativeWalkthroughResult => ({
+                  reason: error instanceof Error ? error.message : String(error),
+                  status: 'unavailable',
+                }),
+              )
+              .then((result) => {
+                if (canceled) {
+                  return;
+                }
+                setWalkthroughLoading(false);
+                setWalkthroughResult(result);
+                setWalkthroughFileError(
+                  options.walkthroughFile && result.status === 'unavailable'
+                    ? { path: options.walkthroughFile, reason: result.reason }
+                    : null,
+                );
+              });
+          })
+          .catch((error: unknown) => {
+            if (!canceled) {
+              setLoadError(getRepositoryLoadError(error));
+            }
+          });
+      },
+      (error: unknown) => {
+        if (!canceled) {
+          setLaunchOptionsLoaded(true);
           setLoadError(getRepositoryLoadError(error));
         }
-      }
-    });
+      },
+    );
 
     const unsubscribe = window.codiff.onConfigChanged((nextConfig) => {
       setConfig(nextConfig);
@@ -172,7 +220,7 @@ export default function App({
       canceled = true;
       unsubscribe();
     };
-  }, [initialConfig, initialLaunchOptions, loadRepository]);
+  }, [initialConfig, initialLaunchOptions]);
 
   useEffect(() => {
     let canceled = false;
@@ -180,11 +228,13 @@ export default function App({
       (identity) => {
         if (!canceled) {
           setGitIdentity(identity);
+          setGitIdentityReady(true);
         }
       },
       () => {
         if (!canceled) {
           setGitIdentity(null);
+          setGitIdentityReady(true);
         }
       },
     );
@@ -214,6 +264,10 @@ export default function App({
   const markInitialContentReady = useInitialWindowReveal(
     configLoaded && Boolean(loadError || planLoadError),
   );
+
+  if (!launchOptionsLoaded) {
+    return <main className="loading pulse">Loading…</main>;
+  }
 
   if (launchOptions.planFile) {
     if (planLoadError) {
@@ -286,8 +340,10 @@ export default function App({
       bootstrap={repositoryBootstrap}
       config={config}
       gitIdentity={gitIdentity}
-      initialHistory={history}
+      gitIdentityReady={gitIdentityReady}
+      initialHistoryLoading
       initialWalkthroughFileError={walkthroughFileError}
+      initialWalkthroughLoading={walkthroughLoading}
       initialWalkthroughResult={walkthroughResult}
       key={
         repositoryBootstrap.source.type === 'working-tree'

@@ -11,6 +11,7 @@ import { useReviewCommentDrafts } from './useReviewCommentDrafts.ts';
 
 type UseAppReviewCommentsOptions = {
   agentId?: CodiffAgentBackend;
+  initialReviewComments?: ReadonlyArray<ReviewComment>;
   isSubmittingReview?: boolean;
   onCommentFileChange: (filePath: string) => void;
   stateRef: RefObject<RepositoryState | null>;
@@ -18,11 +19,13 @@ type UseAppReviewCommentsOptions = {
 
 export function useAppReviewComments({
   agentId = 'codex',
+  initialReviewComments = [],
   isSubmittingReview = false,
   onCommentFileChange,
   stateRef,
 }: UseAppReviewCommentsOptions) {
-  const [reviewComments, setReviewComments] = useState<ReadonlyArray<ReviewComment>>([]);
+  const [reviewComments, setReviewComments] =
+    useState<ReadonlyArray<ReviewComment>>(initialReviewComments);
   const commentDrafts = useReviewCommentDrafts({
     comments: reviewComments,
     onCommentFileChange,

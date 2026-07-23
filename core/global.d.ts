@@ -101,6 +101,7 @@ declare global {
       getRepositoryState: (source?: ReviewSource) => Promise<RepositoryState>;
       getReviewComments: (
         source: Extract<ReviewSource, { type: 'pull-request' }>,
+        requestId?: string,
       ) => Promise<ReadonlyArray<PullRequestExistingReviewComment>>;
       getReviewProjects: () => Promise<ReadonlyArray<ReviewProject>>;
       getTerminalHelperStatus: () => Promise<TerminalHelperStatus>;
@@ -142,6 +143,9 @@ declare global {
         scope: string,
         id: string,
       ) => import('./types.ts').ReviewSummaryDraft | null;
+      reportInitialLoadMilestone: (
+        name: 'deferred-review-data-complete' | 'first-usable-review-rendered',
+      ) => void;
       resetCodeFontSize: () => Promise<void>;
       resolvePullRequestUrl: (value: string) => Promise<string>;
       saveMarkdownDocument: (
