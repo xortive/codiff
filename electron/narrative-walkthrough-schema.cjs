@@ -45,9 +45,12 @@ const narrativeWalkthroughGenerationSchema = {
                 id: hunkGroupProperties.id,
                 importance: { enum: [...IMPORTANCES], type: 'string' },
                 prose: { type: 'string' },
+                regions:
+                  narrativeWalkthroughSchema.properties.chapters.items.properties.stops.items
+                    .properties.regions,
                 title: { maxLength: 80, type: 'string' },
               },
-              required: ['id', 'hunkIds', 'importance', 'prose', 'title'],
+              required: ['id', 'hunkIds', 'importance', 'prose', 'regions', 'title'],
               type: 'object',
             },
           },
