@@ -9,6 +9,7 @@ import {
   createTemporaryDirectory,
   createTemporaryEnvironment,
 } from '../../core/__tests__/helpers/resources.ts';
+import type { GitSha } from '../../core/types.ts';
 
 const require = createRequire(import.meta.url);
 const { findMatchingWindowIdentity, getWindowIdentity, getWindowIdentityForRepositoryState } =
@@ -245,7 +246,7 @@ test(
     expect(
       getWindowIdentityForRepositoryState({
         root: repository.path,
-        source: { ref: head, type: 'commit' },
+        source: { sha: head as GitSha, type: 'commit' },
       }),
     ).toMatchObject({
       repositoryRoot: await realpath(repository.path),
@@ -303,7 +304,12 @@ test('window identities distinguish branch history launches', async () => {
   expect(
     (
       await getWindowIdentity(directory.path, {
-        source: { baseRef: head, headRef: nextHead, ref: 'feature', type: 'branch-diff' },
+        source: {
+          baseSha: head as GitSha,
+          headSha: nextHead as GitSha,
+          ref: 'feature',
+          type: 'branch-diff',
+        },
       })
     )?.sourceKey,
   ).toBe(`branch-diff:feature:${head}:${nextHead}`);
@@ -322,7 +328,7 @@ test('window identities normalize GitHub pull request sources', async () => {
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:nkzw-tech/codiff#8');
+  ).toBe('pull-request:github:github.com:nkzw-tech/codiff#8');
   expect(
     (
       await getWindowIdentity(directory.path, {
@@ -360,7 +366,7 @@ test('window identities normalize pull request URLs copied from a review tab', a
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:nkzw-tech/codiff#8');
+  ).toBe('pull-request:github:github.com:nkzw-tech/codiff#8');
   expect(
     (
       await getWindowIdentity(directory.path, {
@@ -370,7 +376,7 @@ test('window identities normalize pull request URLs copied from a review tab', a
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:gitlab:gitlab.example.com/group/subgroup/project#8');
+  ).toBe('pull-request:gitlab:gitlab.example.com:group/subgroup/project#8');
 });
 
 test('window identities normalize GitLab merge request sources', async () => {
@@ -386,7 +392,7 @@ test('window identities normalize GitLab merge request sources', async () => {
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:gitlab:gitlab.example.com/group/subgroup/project#8');
+  ).toBe('pull-request:gitlab:gitlab.example.com:group/subgroup/project#8');
 });
 
 test('window identity matching requires exact identity matches', () => {

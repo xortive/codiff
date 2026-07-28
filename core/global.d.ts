@@ -22,6 +22,7 @@ import type {
   RepositoryHistory,
   RepositoryFileDocument,
   RepositoryState,
+  ResolvedReviewSource,
   ReviewAssistantRequest,
   ReviewAssistantResult,
   ReviewProgressChange,
@@ -84,7 +85,7 @@ declare global {
         path: string;
       }) => Promise<CodiffMarkdownDocument>;
       getNarrativeWalkthrough: (
-        source?: ReviewSource,
+        source?: ResolvedReviewSource,
         options?: NarrativeWalkthroughRequestOptions,
       ) => Promise<NarrativeWalkthroughResult>;
       getPlanReview: () => Promise<PlanReview | null>;

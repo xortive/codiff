@@ -1,4 +1,5 @@
 export { defaultReviewPreferences } from './defaults.ts';
+export { diffRange, isCommitRevision, shaForRevision } from './lib/review-history.ts';
 export {
   parsePlanShareManifest,
   parsePlanShareUpload,
@@ -12,9 +13,11 @@ export type {
   CommitMetadata,
   DiffImageContentRequest,
   DiffImageContentResult,
+  DiffRange,
   DiffSection,
   DiffSectionContentRequest,
   GitIdentity,
+  GitSha,
   HistoryEntry,
   NarrativeWalkthrough,
   PlanCommentThread,
@@ -30,6 +33,8 @@ export type {
   PullRequestReviewer,
   ReviewPreferences,
   RepositoryState,
+  Revision,
+  RevisionLabel,
   ReviewSource,
   SharePlanResult,
   ShareWalkthroughResult,

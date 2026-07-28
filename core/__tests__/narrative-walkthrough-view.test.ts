@@ -32,10 +32,13 @@ import {
 } from '../lib/review-identity.ts';
 import type {
   ChangedFile,
+  GitSha,
   NarrativeWalkthrough,
   WalkthroughHunk,
   WalkthroughHunkGroup,
 } from '../types.ts';
+
+const gitSha = (value: string) => value as GitSha;
 
 const hunk = ({
   added,
@@ -662,7 +665,7 @@ test('working-tree walkthroughs are committable even without commit seed text', 
   const committedReview: NarrativeWalkthrough = {
     ...walkthrough(),
     commit: {},
-    source: { ref: 'HEAD', type: 'commit' },
+    source: { sha: gitSha('HEAD'), type: 'commit' },
   };
 
   expect(isWalkthroughCommittable(wt)).toBe(true);

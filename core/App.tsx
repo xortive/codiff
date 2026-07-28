@@ -174,11 +174,11 @@ const getReloadSourceForLaunch = (
   }
 
   if (!launchOptions.source) {
-    return reloadSelection.source;
+    return getRefreshSource(reloadSelection.source);
   }
 
   return getSourceKey(reloadSelection.source) === getSourceKey(launchOptions.source)
-    ? reloadSelection.source
+    ? getRefreshSource(reloadSelection.source)
     : undefined;
 };
 
@@ -557,7 +557,7 @@ export default function App({
         const sourceKey = getSourceKey(currentState.source);
 
         try {
-          const nextState = await getRepositoryState(currentState.source);
+          const nextState = await getRepositoryState(getRefreshSource(currentState.source));
           const orderedState = {
             ...nextState,
             files: sortFiles(nextState.files),
@@ -1117,7 +1117,7 @@ export default function App({
       loadingSectionKeysRef.current.clear();
       setLoadingSectionIds(new Set());
 
-      getRepositoryState(currentState.source)
+      getRepositoryState(getRefreshSource(currentState.source))
         .then((nextState) => {
           if (sourceRequestRef.current !== request) {
             return;
@@ -1905,7 +1905,7 @@ export default function App({
     state.source.type === 'commit' && state.commitMetadata
       ? (() => {
           const historyAvatarUrl = historyEntries.find(
-            (entry) => entry.ref === state.commitMetadata?.ref,
+            (entry) => entry.sha === state.commitMetadata?.sha,
           )?.gravatarUrl;
           return historyAvatarUrl
             ? {

@@ -4,13 +4,16 @@ const { execFileSync } = require('node:child_process');
 const { realpathSync } = require('node:fs');
 const { dirname, resolve } = require('node:path');
 const { resolveRangeRefs } = require('./git-state/commit.cjs');
-const { parseReviewUrl } = require('./review-source.cjs');
+const {
+  decodeReviewSource,
+  decodeResolvedReviewSource,
+  formatReviewSourceIdentity,
+} = require('../core/lib/review-source-codec.cjs');
 
 /**
  * @typedef {import('../core/types.ts').ReviewSource} ReviewSource
  * @typedef {import('../core/types.ts').CodiffLaunchOptions} CodiffLaunchOptions
  * @typedef {{key: string; repositoryRoot: string; sourceKey: string; planDirectory?: string; range?: Extract<ReviewSource, {type: 'range'}>}} WindowIdentity
- * @typedef {{number: number; owner: string; repo: string}} ParsedPullRequest
  */
 
 /** @param {string} path */
@@ -78,36 +81,6 @@ const resolveMergeBase = (repositoryRoot, baseRef, headRef) => {
   }
 };
 
-/** @param {Extract<ReviewSource, {type: 'pull-request'}>} source */
-const getPullRequestSourceKey = (source) => {
-  const review = parseReviewUrl(source.url);
-  if (review?.provider === 'gitlab') {
-    return `pull-request:gitlab:${review.host}/${review.projectPath.toLowerCase()}#${
-      review.number
-    }`;
-  }
-  const pullRequest =
-    source.owner && source.repo && source.number
-      ? {
-          number: source.number,
-          owner: source.owner,
-          repo: source.repo,
-        }
-      : review?.provider === 'github'
-        ? /** @type {ParsedPullRequest} */ ({
-            number: review.number,
-            owner: review.owner,
-            repo: review.repo,
-          })
-        : null;
-
-  return pullRequest
-    ? `pull-request:${pullRequest.owner.toLowerCase()}/${pullRequest.repo.toLowerCase()}#${
-        pullRequest.number
-      }`
-    : null;
-};
-
 /** @param {string} repositoryRoot @param {ReviewSource} [source] */
 const getSourceKey = (repositoryRoot, source = { type: 'working-tree' }) => {
   if (source.type === 'working-tree') {
@@ -116,70 +89,73 @@ const getSourceKey = (repositoryRoot, source = { type: 'working-tree' }) => {
 
   if (source.type === 'commit') {
     const commit = resolveCommitRef(repositoryRoot, source.ref);
-    return commit ? `commit:${commit}` : null;
+    return commit
+      ? formatReviewSourceIdentity({ sha: commit, type: /** @type {const} */ ('commit') })
+      : null;
   }
 
   if (source.type === 'branch') {
     const head = resolveCommitRef(repositoryRoot, 'HEAD');
     const target = resolveCommitRef(repositoryRoot, source.ref);
     const nextBase = target && head ? resolveMergeBase(repositoryRoot, target, head) : null;
-    return nextBase && head ? `branch-diff:${source.ref}:${nextBase}:${head}` : null;
+    return nextBase && head
+      ? formatReviewSourceIdentity({
+          baseSha: nextBase,
+          headSha: head,
+          ref: source.ref,
+          type: /** @type {const} */ ('branch-diff'),
+        })
+      : null;
   }
 
   if (source.type === 'branch-diff') {
-    const base = resolveCommitRef(repositoryRoot, source.baseRef);
-    const head = resolveCommitRef(repositoryRoot, source.headRef);
-    return base && head ? `branch-diff:${source.ref}:${base}:${head}` : null;
+    const base = resolveCommitRef(repositoryRoot, source.baseSha);
+    const head = resolveCommitRef(repositoryRoot, source.headSha);
+    return base && head
+      ? formatReviewSourceIdentity({ ...source, baseSha: base, headSha: head })
+      : null;
   }
 
   if (source.type === 'branch-working-tree') {
     if (
-      typeof source.baseRef === 'string' &&
-      typeof source.headRef === 'string' &&
-      source.baseRef &&
-      source.headRef
+      typeof source.baseSha === 'string' &&
+      typeof source.headSha === 'string' &&
+      source.baseSha &&
+      source.headSha
     ) {
-      const base = resolveCommitRef(repositoryRoot, source.baseRef);
-      const head = resolveCommitRef(repositoryRoot, source.headRef);
-      return base && head ? `branch-working-tree:${source.ref}:${base}:${head}` : null;
+      const base = resolveCommitRef(repositoryRoot, source.baseSha);
+      const head = resolveCommitRef(repositoryRoot, source.headSha);
+      return base && head
+        ? formatReviewSourceIdentity({ ...source, baseSha: base, headSha: head })
+        : null;
     }
 
     const head = resolveCommitRef(repositoryRoot, 'HEAD');
     const target = resolveCommitRef(repositoryRoot, source.ref);
     const nextBase = target && head ? resolveMergeBase(repositoryRoot, target, head) : null;
-    return nextBase && head ? `branch-working-tree:${source.ref}:${nextBase}:${head}` : null;
+    return nextBase && head
+      ? formatReviewSourceIdentity({
+          baseSha: nextBase,
+          headSha: head,
+          ref: source.ref,
+          type: /** @type {const} */ ('branch-working-tree'),
+        })
+      : null;
   }
 
-  if (source.type === 'pull-request') {
-    return getPullRequestSourceKey(source);
-  }
-
-  return null;
+  const decoded = decodeReviewSource(source);
+  return decoded ? formatReviewSourceIdentity(decoded) : null;
 };
 
-/** @param {ReviewSource} source */
+/** @param {import('../core/types.ts').ResolvedReviewSource} source */
 const getResolvedSourceKey = (source) => {
   if (source.type === 'range') {
     return source.resolved
       ? `range:${JSON.stringify([source.base, source.head, source.symmetric, source.resolved.oldRef, source.resolved.newRef])}`
       : null;
   }
-  if (source.type === 'working-tree') {
-    return 'working-tree';
-  }
-  if (source.type === 'commit') {
-    return `commit:${source.ref.toLowerCase()}`;
-  }
-  if (source.type === 'branch-diff') {
-    return `branch-diff:${source.ref}:${source.baseRef.toLowerCase()}:${source.headRef.toLowerCase()}`;
-  }
-  if (source.type === 'branch-working-tree' && source.baseRef && source.headRef) {
-    return `branch-working-tree:${source.ref}:${source.baseRef.toLowerCase()}:${source.headRef.toLowerCase()}`;
-  }
-  if (source.type === 'pull-request') {
-    return getPullRequestSourceKey(source);
-  }
-  return null;
+  const resolved = decodeResolvedReviewSource(source);
+  return resolved ? formatReviewSourceIdentity(resolved) : null;
 };
 
 /**
@@ -228,9 +204,6 @@ const getWindowIdentity = async (repositoryPath, launchOptions = {}) => {
     : null;
 };
 
-/** @param {string} repositoryPath @param {ReviewSource} source */
-const getWindowIdentityForSource = (repositoryPath, source) =>
-  getWindowIdentity(repositoryPath, { source });
 
 /**
  * @param {Pick<import('../core/types.ts').RepositoryState, 'root' | 'source'>} state
@@ -304,5 +277,4 @@ module.exports = {
   getReviewHandoffKey,
   getWindowIdentity,
   getWindowIdentityForRepositoryState,
-  getWindowIdentityForSource,
 };

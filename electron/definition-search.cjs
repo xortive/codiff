@@ -301,18 +301,19 @@ const resolveSearchRevision = async (request, repoPath) => {
   let base = null;
   let mergeBase = false;
   if (source.type === 'commit') {
-    head = source.ref;
-    base = `${source.ref}^`;
+    const commitRef = 'sha' in source ? source.sha : source.ref;
+    head = commitRef;
+    base = `${commitRef}^`;
   } else if (source.type === 'range') {
     head = source.resolved?.newRef ?? source.head;
     base = source.resolved?.oldRef ?? source.base;
     mergeBase = !source.resolved && source.symmetric;
   } else if (source.type === 'branch-diff') {
-    head = source.headRef;
-    base = source.baseRef;
-  } else if (source.type === 'branch-working-tree' && source.headRef) {
-    head = source.headRef;
-    base = source.baseRef || `${source.headRef}^`;
+    head = source.headSha;
+    base = source.baseSha;
+  } else if (source.type === 'branch-working-tree' && source.headSha) {
+    head = source.headSha;
+    base = source.baseSha || `${source.headSha}^`;
   } else if (source.type === 'branch') {
     head = source.ref;
     base = `${source.ref}^`;

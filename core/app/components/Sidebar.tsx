@@ -3,7 +3,13 @@ import { matchesShortcut } from '../../config/keymap.ts';
 import type { CodiffKeymap } from '../../config/types.ts';
 import type { SidebarMode, WalkthroughError } from '../../lib/app-types.ts';
 import { isNativeInputTarget } from '../../lib/keyboard.ts';
-import type { ChangedFile, HistoryEntry, NarrativeWalkthrough, ReviewSource } from '../../types.ts';
+import type {
+  ChangedFile,
+  HistoryEntry,
+  NarrativeWalkthrough,
+  ResolvedReviewSource,
+  ReviewSource,
+} from '../../types.ts';
 import { Button } from './Button.tsx';
 import { DiffSummaryFooter } from './DiffSummaryFooter.tsx';
 import { ReviewFileTree } from './FileTree.tsx';
@@ -45,7 +51,7 @@ export function Sidebar({
 }: {
   commitFiles: ReadonlyArray<ChangedFile>;
   commitViewOpen: boolean;
-  currentSource: ReviewSource;
+  currentSource: ResolvedReviewSource | ReviewSource;
   files: ReadonlyArray<ChangedFile>;
   historyEntries: ReadonlyArray<HistoryEntry>;
   historyHasMore: boolean;

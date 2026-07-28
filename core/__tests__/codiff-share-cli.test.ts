@@ -36,7 +36,7 @@ type UploadedBody = {
     kind: string;
     repository: {
       root: string;
-      source: { ref?: string; type: string };
+      source: { ref?: string; sha?: string; type: string };
       title?: string;
     };
     version: number;
@@ -474,7 +474,7 @@ exit 1
     expect(stdout).toBe(`${origin}/w/generated-walkthrough\n`);
     expect(body.snapshot.repository).toMatchObject({
       root: await realpath(repositoryPath),
-      source: { ref: head, type: 'commit' },
+      source: { sha: head, type: 'commit' },
       title: 'Update example',
     });
     expect(body.snapshot.walkthrough).toMatchObject({

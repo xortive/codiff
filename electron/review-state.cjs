@@ -124,6 +124,8 @@ const walkthroughKey = (state, agent, model, effort, prompt) => {
       target = [source.type];
       break;
     case 'commit':
+      target = [source.type, 'sha' in source ? source.sha : source.ref];
+      break;
     case 'branch-working-tree':
       target = [source.type, source.ref];
       break;
@@ -184,7 +186,7 @@ const writeSharedWalkthrough = (key, walkthrough) => {
   }
 };
 
-/** @param {{root:string, branch?:string | null, source:import('../core/types.ts').ReviewSource}} state */
+/** @param {{root:string, branch?:string | null, source:import('../core/types.ts').ResolvedReviewSource | import('../core/types.ts').ReviewSource}} state */
 const draftScope = ({ root, branch, source }) => {
   const checkout = () =>
     branch ||
@@ -199,7 +201,7 @@ const draftScope = ({ root, branch, source }) => {
         ? undefined
         : digest(['draft-v1', 'github', source.url.toLowerCase()]);
     case 'commit':
-      return digest(['draft-v1', root, source.type, source.ref]);
+      return digest(['draft-v1', root, source.type, 'sha' in source ? source.sha : source.ref]);
     case 'range':
       return digest([
         'draft-v1',
