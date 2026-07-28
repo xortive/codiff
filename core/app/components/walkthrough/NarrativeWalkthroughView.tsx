@@ -28,7 +28,7 @@ import {
   getSectionReviewHunkIds,
   getWalkthroughReviewIdentity,
 } from '../../../lib/review-identity.ts';
-import type { ChangedFile, NarrativeWalkthrough, WalkthroughHunkGroup } from '../../../types.ts';
+import type { ChangedFile, WalkthroughHunkGroup, WalkthroughModel } from '../../../types.ts';
 import type { ReviewDiffBlock } from '../ReviewCodeView.tsx';
 import {
   CommitView,
@@ -175,7 +175,6 @@ function StopHeader({ stop }: { stop: WalkthroughStopView }) {
     </div>
   );
 }
-
 function SupportHeader() {
   return (
     <div className="wt-stop-block wt-stop-block-header">
@@ -541,7 +540,7 @@ export function NarrativeWalkthroughView({
   shareWalkthroughDisabled?: boolean;
   showWhitespace: boolean;
   status?: { content: ReactNode; key: string } | null;
-  walkthrough: NarrativeWalkthrough;
+  walkthrough: WalkthroughModel;
 }) {
   const hasStatus = status != null;
   const { walkthroughView } = navigation;
