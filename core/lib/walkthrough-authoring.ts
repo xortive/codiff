@@ -207,26 +207,26 @@ const legacyWalkthroughDraftSchema = object({
   chapters: pipe(
     array(
       object({
-        blurb: boundedString(1000),
-        icon: picklist(['bug', 'wrench', 'path', 'flask', 'beaker', 'doc', 'gear']),
+        blurb: optional(boundedString(1000)),
+        icon: optional(picklist(['bug', 'wrench', 'path', 'flask', 'beaker', 'doc', 'gear'])),
         id: nonEmptyString(100),
         stops: pipe(
           array(
             object({
               ...nullableGroupFields,
-              importance: picklist(['critical', 'normal', 'context']),
+              importance: optional(picklist(['critical', 'normal', 'context'])),
               prose: nonEmptyString(4000),
             }),
           ),
           maxLength(maxWalkthroughStops),
         ),
-        title: nonEmptyString(16),
+        title: optional(nonEmptyString(16)),
       }),
     ),
     minLength(1),
     maxLength(maxWalkthroughChapters),
   ),
-  focus: nonEmptyString(2000),
+  focus: optional(nonEmptyString(2000)),
   kind: literal('narrative'),
   support: optional(
     union([
@@ -314,17 +314,17 @@ export const parseWalkthroughDraft = (value: unknown): WalkthroughDraft => {
   if (legacyOutput.success) {
     return {
       chapters: legacyOutput.output.chapters.map((chapter) => ({
-        blurb: chapter.blurb,
-        icon: chapter.icon,
+        blurb: chapter.blurb ?? '',
+        icon: chapter.icon ?? 'path',
         id: chapter.id,
         stops: chapter.stops.map((stop) => ({
           ...compactNullableGroup(stop),
-          importance: stop.importance,
+          importance: stop.importance ?? 'normal',
           prose: stop.prose,
         })),
-        title: chapter.title,
+        title: chapter.title ?? 'Chapter',
       })),
-      focus: legacyOutput.output.focus,
+      focus: legacyOutput.output.focus ?? 'Walk through the change.',
       kind: legacyOutput.output.kind,
       ...(Array.isArray(legacyOutput.output.support)
         ? {
@@ -481,6 +481,10 @@ export const normalizeWalkthroughDraft = (
   const used = new Set<string>();
   const itemIds = new Set<string>();
   const usedRegionIds = new Set<string>();
+  const resolveHunk = (rawId: string) => {
+    const trimmedEnd = rawId.trimEnd();
+    return index.byId.get(trimmedEnd) ?? index.byId.get(trimmedEnd.trimStart());
+  };
 
   const resolveGroup = (
     group:
@@ -491,10 +495,6 @@ export const normalizeWalkthroughDraft = (
       return null;
     }
     const groupHunkIds = new Set<string>();
-    const resolveHunk = (rawId: string) => {
-      const trimmedEnd = rawId.trimEnd();
-      return index.byId.get(trimmedEnd) ?? index.byId.get(trimmedEnd.trimStart());
-    };
     const hunks = group.hunkIds.flatMap((id) => {
       const hunk = resolveHunk(id);
       if (!hunk || used.has(hunk.id) || groupHunkIds.has(hunk.id)) {

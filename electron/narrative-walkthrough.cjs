@@ -505,9 +505,11 @@ const readNarrativeWalkthrough = async (
       request.timeoutMessage,
       {
         ...agentOptions,
-        onModelFallback: async (fallbackModel, originalModel) => {
+        onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
           generatedModel = normalizeGeneratedModel(fallbackModel);
-          await onModelFallback?.(fallbackModel, originalModel);
+          await (fallbackEffort === undefined
+            ? onModelFallback?.(fallbackModel, originalModel)
+            : onModelFallback?.(fallbackModel, originalModel, fallbackEffort));
         },
         timeoutMs: request.timeoutMs,
       },

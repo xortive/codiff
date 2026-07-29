@@ -43,7 +43,12 @@ export type WalkthroughProgressEvent = {
 };
 
 export type NarrativeWalkthroughResult =
-  | { status: 'ready'; walkthrough: PersistedWalkthrough }
+  | {
+      cacheKey?: string;
+      pendingAssessmentThreadIds?: ReadonlyArray<string>;
+      status: 'ready';
+      walkthrough: PersistedWalkthrough;
+    }
   | {
       agentId?: CodiffAgentBackend;
       code?:

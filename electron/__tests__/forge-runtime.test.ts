@@ -50,7 +50,7 @@ describe('packaged Core runtime', () => {
       ).resolves.toBeUndefined();
       await expect(access(join(buildPath, 'core/dist/index.mjs'))).resolves.toBeUndefined();
       await expect(
-        access(join(buildPath, 'core/lib/narrative-walkthrough-diff.cjs')),
+        access(join(buildPath, 'core/lib/narrative-walkthrough-diff.js')),
       ).resolves.toBeUndefined();
 
       const index = await readFile(join(buildPath, 'core/dist/index.mjs'), 'utf8');

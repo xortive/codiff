@@ -400,7 +400,7 @@ test('prompts small walkthroughs to group similar hunks into compact chapters', 
   expect(prompt).toContain('digest has 2 files and 3 reviewable hunks');
   expect(prompt).toContain('Target 1-2 main-path stops');
   expect(prompt).toContain('Use 1 conceptual chapters');
-  expect(prompt).toContain('Prefer conceptual chapters across the net merge-request diff');
+  expect(prompt).toContain('Prefer conceptual chapters across the complete diff');
   expect(prompt).toContain('Default to one review idea per stop');
 });
 
@@ -612,9 +612,16 @@ test('builds cache keys from semantic generation inputs', async () => {
     }),
   ).not.toBe(key);
   const codex = { ...agent, id: 'codex', label: 'Codex' };
-  const automatic = getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-sol', null);
-  const low = getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-sol', null, undefined, 'low');
-  const high = getNarrativeWalkthroughCacheKey(
+  const automatic = await getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-sol', null);
+  const low = await getNarrativeWalkthroughCacheKey(
+    state,
+    codex,
+    'gpt-6.1-sol',
+    null,
+    undefined,
+    'low',
+  );
+  const high = await getNarrativeWalkthroughCacheKey(
     state,
     codex,
     'gpt-6.1-sol',
@@ -624,19 +631,19 @@ test('builds cache keys from semantic generation inputs', async () => {
   );
   expect(high).not.toBe(low);
   expect(high).not.toBe(automatic);
-  expect(getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-sol', null, undefined, '')).toBe(
-    automatic,
-  );
-  expect(automatic).toBe(low);
-  const terraAutomatic = getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null);
   expect(
-    getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null, undefined, 'medium'),
+    await getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-sol', null, undefined, ''),
+  ).toBe(automatic);
+  expect(automatic).toBe(low);
+  const terraAutomatic = await getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null);
+  expect(
+    await getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null, undefined, 'medium'),
   ).toBe(terraAutomatic);
   expect(
-    getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null, undefined, 'low'),
+    await getNarrativeWalkthroughCacheKey(state, codex, 'gpt-6.1-terra', null, undefined, 'low'),
   ).not.toBe(terraAutomatic);
   expect(
-    getNarrativeWalkthroughCacheKey(state, agent, 'claude-sonnet', null, undefined, 'high'),
+    await getNarrativeWalkthroughCacheKey(state, agent, 'claude-sonnet', null, undefined, 'high'),
   ).toBe(key);
 });
 
