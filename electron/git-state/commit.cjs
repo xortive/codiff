@@ -9,7 +9,7 @@ const {
 const { readCommitMetadataForCommit } = require('./commit-metadata.cjs');
 const {
   applyGeneratedAttributeStates,
-  readRevisionGeneratedAttributeStates,
+  readGeneratedAttributeStates,
 } = require('../generated-files.cjs');
 const {
   readDiffImageContent: readWorkingTreeDiffImageContent,
@@ -356,7 +356,7 @@ const readResolvedComparisonState = (launchPath, comparison) =>
 
 /** @param {ResolvedComparison} comparison */
 const readComparisonGeneratedAttributeStates = (comparison) =>
-  readRevisionGeneratedAttributeStates(
+  readGeneratedAttributeStates(
     comparison.repoRoot,
     comparison.status.map((file) => file.path),
     {

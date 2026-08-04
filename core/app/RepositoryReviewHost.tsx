@@ -19,10 +19,14 @@ import { reconcileRepositoryRefresh } from '../lib/repository-refresh.ts';
 import type { RepositoryReviewBootstrap } from '../lib/repository-review-bootstrap.ts';
 import { resolveReviewCommandTarget } from '../lib/review-command-target.ts';
 import {
+  getInitialReviewCommentsFromState,
   getPendingPullRequestReviewComments,
   getReviewCommentsFromState,
   isDraftFromEarlierRevision,
+  isReviewDraft,
   mergeReviewComments,
+  toProviderSubmittedReviewComment,
+  toPullRequestExistingReviewComment,
 } from '../lib/review-comments.ts';
 import { getFileReviewIdentity, updateReviewIdentityViewed } from '../lib/review-identity.ts';
 import {
@@ -169,11 +173,7 @@ const getCollapsedViewedPaths = (
 const mergeStateReviewComments = (
   state: RepositoryState,
   currentComments: ReadonlyArray<ReviewComment>,
-) =>
-  mergeReviewComments(
-    getReviewCommentsFromState(state),
-    currentComments.filter((comment) => !comment.isReadOnly),
-  );
+) => mergeReviewComments(getReviewCommentsFromState(state), currentComments.filter(isReviewDraft));
 
 export type RepositoryReviewHostProps = {
   bootstrap: RepositoryReviewBootstrap;
@@ -359,15 +359,21 @@ export function RepositoryReviewHost({
     askCodex,
     createComment,
     deleteComment,
+    localReviewNotes,
+    providerDrafts,
+    providerInlineComments,
     resetCommentFocus,
     reviewComments,
     reviewCommentsRef,
+    setLocalReviewNotes,
+    setProviderDrafts,
     setReviewComments,
     updateActiveReviewCommentDraft,
     updateComment,
   } = useAppReviewComments({
     agentId: config.settings.agentBackend,
-    initialReviewComments: getReviewCommentsFromState(initialState),
+    draftKind: state?.source.type === 'pull-request' ? 'provider-draft' : 'local-note',
+    initialReviewComments: getInitialReviewCommentsFromState(initialState),
     onCommentFileChange: bumpItemVersion,
     stateRef,
   });
@@ -1210,7 +1216,7 @@ export function RepositoryReviewHost({
     const refreshHistorySource = historySourceRef.current
       ? getRefreshSource(historySourceRef.current)
       : undefined;
-    const pendingReviewComments = reviewComments.filter((comment) => !comment.isReadOnly);
+    const pendingReviewComments = reviewComments.filter(isReviewDraft);
 
     Promise.all([
       getRepositoryState(refreshSource),
@@ -1543,13 +1549,20 @@ export function RepositoryReviewHost({
         ? 'failed'
         : 'idle';
   const walkthroughAgent = config.settings.agentBackend;
-  const snapshot = buildSharedReviewSnapshot({
-    preferences,
-    state,
-    title,
-    walkthrough:
-      narrativeWalkthrough ?? createPlaceholderWalkthrough(state, title, walkthroughAgent),
-  });
+  const snapshot = {
+    ...buildSharedReviewSnapshot({
+      preferences,
+      state,
+      title,
+      walkthrough:
+        narrativeWalkthrough ?? createPlaceholderWalkthrough(state, title, walkthroughAgent),
+    }),
+    ...(source.type === 'pull-request'
+      ? {
+          reviewComments: providerInlineComments.map(toPullRequestExistingReviewComment),
+        }
+      : {}),
+  };
   const branchSource =
     historySource?.type === 'branch-diff'
       ? historySource
@@ -1574,13 +1587,11 @@ export function RepositoryReviewHost({
         isDraftFromEarlierRevision(comment, reviewedHead, reviewedBase),
       )
     : [];
-  const controlledDrafts = {
-    onChange: setReviewComments,
+  const sharedDraftHandlers = {
     onCreate: createComment,
     onDelete: deleteComment,
     onDraftChange: updateActiveReviewCommentDraft,
     onUpdate: updateComment,
-    value: reviewComments,
   };
   const annotationCapabilities: ReviewSurfaceCapabilities = providerSource
     ? {
@@ -1591,16 +1602,23 @@ export function RepositoryReviewHost({
           },
           destination: 'provider',
           inline: {
-            onSubmit: (comment, draft) =>
-              window.codiff.submitPullRequestComment({
-                ...(state.draftScope && draft ? { drafts: [draft] } : {}),
+            onSubmit: async (comment, draft) =>
+              toProviderSubmittedReviewComment(
+                await window.codiff.submitPullRequestComment({
+                  ...(state.draftScope && draft ? { drafts: [draft] } : {}),
+                  comment,
+                  source: providerSource,
+                }),
                 comment,
-                source: providerSource,
-              }),
+              ),
           },
           reviewSession: {
             draftScope: state.draftScope,
-            drafts: controlledDrafts,
+            drafts: {
+              ...sharedDraftHandlers,
+              onChange: setProviderDrafts,
+              value: providerDrafts,
+            },
             submit: ({ comments, drafts, outcome, summary, summaryDraft }) =>
               window.codiff.submitPullRequestReview({
                 ...(summary ? { body: summary } : {}),
@@ -1621,7 +1639,11 @@ export function RepositoryReviewHost({
       : {
           localReviewNotes: {
             canCreateInline: true,
-            drafts: controlledDrafts,
+            drafts: {
+              ...sharedDraftHandlers,
+              onChange: setLocalReviewNotes,
+              value: localReviewNotes,
+            },
             onAsk: askCodex,
           },
         };

@@ -1,15 +1,33 @@
 import type {
   ChangedFile,
   DiffSection,
+  ProviderCommentSubmission,
+  ProviderReviewCommentPosition,
   PullRequestExistingReviewComment,
-  PullRequestReviewComment,
   RepositoryState,
+  ReviewCommentPosition,
+  Revision,
+  ShareCommentSubmission,
+  StoredReviewDraft,
+  SubmittedReviewComment,
 } from '../types.ts';
-import type { CodeViewInstance, ReviewComment } from './app-types.ts';
+import type {
+  CodeViewInstance,
+  LocalReviewNote,
+  ProviderCommentDraft,
+  ProviderInlineComment,
+  RenderedSubmittedReviewComment,
+  ReviewComment,
+  ReviewCommentCreation,
+  ReviewDraft,
+  ShareCommentDraft,
+  ShareInlineComment,
+} from './app-types.ts';
 import { parseSectionDiffWithOptions } from './diff.ts';
+import { isCommitRevision } from './review-history.ts';
 
 export const isDraftFromEarlierRevision = (
-  draft: Pick<ReviewComment, 'reviewedHead' | 'reviewedBase'>,
+  draft: { reviewedBase?: string; reviewedHead?: string },
   head?: string,
   base?: string,
 ) =>
@@ -80,6 +98,36 @@ export const hasActiveTextSelection = (target?: Node | null) => {
 
   return isExpandedSelection(selection, target);
 };
+
+export const isLocalReviewNote = (comment: ReviewComment): comment is LocalReviewNote =>
+  comment.kind === 'local-note';
+
+export const isProviderCommentDraft = (comment: ReviewComment): comment is ProviderCommentDraft =>
+  comment.kind === 'provider-draft';
+
+export const isShareCommentDraft = (comment: ReviewComment): comment is ShareCommentDraft =>
+  comment.kind === 'share-draft';
+
+export const isSubmittedReviewComment = (
+  comment: ReviewComment,
+): comment is RenderedSubmittedReviewComment => comment.kind === 'submitted-comment';
+
+export const isProviderInlineComment = (comment: ReviewComment): comment is ProviderInlineComment =>
+  isSubmittedReviewComment(comment) && comment.destination === 'provider';
+
+export const isShareInlineComment = (comment: ReviewComment): comment is ShareInlineComment =>
+  isSubmittedReviewComment(comment) && comment.destination === 'share';
+
+export const isReviewDraft = (comment: ReviewComment): comment is ReviewDraft =>
+  isLocalReviewNote(comment) || isProviderCommentDraft(comment) || isShareCommentDraft(comment);
+
+export const isProviderReviewCommentPosition = (
+  position: ReviewCommentPosition,
+): position is ProviderReviewCommentPosition =>
+  isCommitRevision(position.range.base) && isCommitRevision(position.range.head);
+
+export const getReviewCommentRendererSectionId = (comment: ReviewComment) =>
+  isReviewDraft(comment) ? comment.sectionId : comment.resolvedSectionId;
 
 export const isFileReviewComment = (
   comment: Pick<ReviewComment, 'anchor' | 'lineNumber' | 'side'>,
@@ -175,23 +223,96 @@ export const getReviewCommentRangeProps = (
     : {};
 };
 
-export const toPullRequestReviewComment = (
-  comment: ReviewComment,
-  { includeSectionId = false }: { includeSectionId?: boolean } = {},
-): PullRequestReviewComment => ({
+const getCommentSubmissionFields = (comment: ReviewDraft) => ({
+  ...(comment.anchor ? { anchor: comment.anchor } : {}),
   body: comment.body,
   filePath: comment.filePath,
   ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
-  ...(includeSectionId ? { sectionId: comment.sectionId } : {}),
   ...(comment.side ? { side: comment.side } : {}),
   ...getReviewCommentRangeProps(comment),
   ...(comment.threadId ? { threadId: comment.threadId } : {}),
 });
 
-export const toSubmittedReviewComment = (
+export const toProviderCommentSubmission = (
+  comment: ProviderCommentDraft,
+): ProviderCommentSubmission => {
+  if (comment.threadId) {
+    return {
+      ...getCommentSubmissionFields(comment),
+      threadId: comment.threadId,
+    };
+  }
+
+  const position = comment.position;
+  if (!position || !isProviderReviewCommentPosition(position)) {
+    throw new Error('Provider comments require an exact immutable commit position.');
+  }
+
+  return {
+    ...getCommentSubmissionFields(comment),
+    position: {
+      range: {
+        base: position.range.base,
+        head: position.range.head,
+      },
+    },
+  };
+};
+
+export const toShareCommentSubmission = (comment: ShareCommentDraft): ShareCommentSubmission =>
+  comment.position
+    ? {
+        ...getCommentSubmissionFields(comment),
+        position: comment.position,
+      }
+    : {
+        ...getCommentSubmissionFields(comment),
+        sectionId: comment.sectionId,
+      };
+
+export const toProviderSubmittedReviewComment = (
   comment: PullRequestExistingReviewComment,
-  draft: ReviewComment,
-): ReviewComment => ({
+  submission: ProviderCommentSubmission,
+): SubmittedReviewComment => ({
+  ...(comment.anchor ? { anchor: comment.anchor } : {}),
+  author: comment.author,
+  body: comment.body,
+  ...(comment.canDelete ? { canDelete: true } : {}),
+  ...(comment.canEdit ? { canEdit: true } : {}),
+  ...(comment.canReplyThread === false ? { canReplyThread: false } : {}),
+  ...(comment.canResolveThread ? { canResolveThread: true } : {}),
+  destination: 'provider',
+  filePath: comment.filePath,
+  id: comment.id,
+  ...(comment.isOutdated ? { isOutdated: true } : {}),
+  isReadOnly: true,
+  ...(comment.isThreadResolved ? { isThreadResolved: true } : {}),
+  ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
+  ...(submission.position ? { position: submission.position } : {}),
+  ...(comment.side ? { side: comment.side } : {}),
+  ...(comment.startLineNumber != null ? { startLineNumber: comment.startLineNumber } : {}),
+  ...(comment.startSide ? { startSide: comment.startSide } : {}),
+  ...(comment.submittedAt ? { submittedAt: comment.submittedAt } : {}),
+  ...(comment.threadId ? { threadId: comment.threadId } : {}),
+  ...(comment.url ? { url: comment.url } : {}),
+});
+
+export const toRenderedSubmittedReviewComment = (
+  comment: SubmittedReviewComment,
+  draft?: ProviderCommentDraft | ShareCommentDraft,
+): RenderedSubmittedReviewComment => ({
+  ...comment,
+  kind: 'submitted-comment',
+  ...(comment.resolvedSectionId
+    ? { resolvedSectionId: comment.resolvedSectionId }
+    : draft
+      ? { resolvedSectionId: draft.sectionId }
+      : {}),
+});
+
+export const toPullRequestExistingReviewComment = (
+  comment: RenderedSubmittedReviewComment,
+): PullRequestExistingReviewComment => ({
   ...(comment.anchor ? { anchor: comment.anchor } : {}),
   author: comment.author,
   body: comment.body,
@@ -202,35 +323,33 @@ export const toSubmittedReviewComment = (
   filePath: comment.filePath,
   id: comment.id,
   ...(comment.isOutdated ? { isOutdated: true } : {}),
-  isReadOnly: true,
   ...(comment.isThreadResolved ? { isThreadResolved: true } : {}),
   ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
-  sectionId: comment.sectionId ?? draft.sectionId,
+  ...(comment.position ? { position: comment.position } : {}),
+  ...(comment.sectionId ? { sectionId: comment.sectionId } : {}),
   ...(comment.side ? { side: comment.side } : {}),
-  ...(comment.startLineNumber != null ? { startLineNumber: comment.startLineNumber } : {}),
-  ...(comment.startSide ? { startSide: comment.startSide } : {}),
+  ...getReviewCommentRangeProps(comment),
   ...(comment.submittedAt ? { submittedAt: comment.submittedAt } : {}),
   ...(comment.threadId ? { threadId: comment.threadId } : {}),
   ...(comment.url ? { url: comment.url } : {}),
 });
 
 export const mergeReviewComments = (
-  snapshotComments: ReadonlyArray<ReviewComment>,
-  localComments: ReadonlyArray<ReviewComment>,
+  snapshotComments: ReadonlyArray<RenderedSubmittedReviewComment>,
+  localComments: ReadonlyArray<ReviewDraft>,
 ): ReadonlyArray<ReviewComment> => {
   const snapshotIds = new Set(snapshotComments.map((comment) => comment.id));
   return [...snapshotComments, ...localComments.filter((comment) => !snapshotIds.has(comment.id))];
 };
 
-const isPendingPullRequestReviewComment = (comment: ReviewComment) =>
-  !comment.isReadOnly &&
+const isPendingPullRequestReviewComment = (comment: ProviderCommentDraft) =>
   !comment.threadId &&
   comment.remoteSubmit?.status !== 'submitting' &&
   comment.body.trim().length > 0;
 
 export const getPendingPullRequestReviewComments = (
-  comments: ReadonlyArray<ReviewComment>,
-  activeDraft: Pick<ReviewComment, 'body' | 'id'> | null = null,
+  comments: ReadonlyArray<ProviderCommentDraft>,
+  activeDraft: Pick<ProviderCommentDraft, 'body' | 'id'> | null = null,
 ) => {
   return comments.flatMap((comment) => {
     const candidate =
@@ -240,47 +359,46 @@ export const getPendingPullRequestReviewComments = (
 };
 
 export const findReusableReviewCommentDraft = (
-  comments: ReadonlyArray<ReviewComment>,
-  activeDraft: Pick<ReviewComment, 'body' | 'id'> | null = null,
+  comments: ReadonlyArray<ReviewDraft>,
+  activeDraft: Pick<ReviewDraft, 'body' | 'id'> | null = null,
 ) =>
   comments.find(
     (comment) =>
-      !comment.isReadOnly &&
       comment.body.length === 0 &&
       !(activeDraft?.id === comment.id && activeDraft.body.trim().length > 0),
   );
 
-export const getCommentKey = (
-  comment: Pick<
-    ReviewComment,
-    'anchor' | 'lineNumber' | 'sectionId' | 'side' | 'startLineNumber' | 'startSide'
-  >,
-) =>
-  isFileReviewComment(comment)
-    ? `${comment.sectionId}:file`
-    : `${comment.sectionId}:${comment.side}:${comment.lineNumber}:${
+export const getCommentKey = (comment: ReviewComment | ReviewCommentCreation) => {
+  const sectionId =
+    'kind' in comment
+      ? (getReviewCommentRendererSectionId(comment) ?? 'unresolved')
+      : comment.sectionId;
+  return isFileReviewComment(comment)
+    ? `${sectionId}:file`
+    : `${sectionId}:${comment.side}:${comment.lineNumber}:${
         comment.startLineNumber ?? comment.lineNumber
       }:${comment.startSide ?? comment.side}`;
+};
 
 const getCommentTextDigest = (value: string | null | undefined) =>
   value ? `${value.length},${value.split('\n').length}` : '0,0';
 
 export const getReviewCommentsDigest = (comments: ReadonlyArray<ReviewComment>) =>
   comments
-    .map(
-      (comment) =>
-        `${comment.id}:${comment.sectionId}:${comment.side}:${comment.lineNumber}:${
-          comment.startLineNumber ?? ''
-        }:${comment.startSide ?? ''}:${comment.anchor ?? ''}:${getCommentTextDigest(
-          comment.body,
-        )}:${comment.codexReply?.agentId ?? ''}:${comment.codexReply?.status ?? ''}:${getCommentTextDigest(
-          comment.codexReply?.body,
-        )}:${getCommentTextDigest(comment.codexReply?.error)}:${
-          comment.remoteSubmit?.status ?? ''
-        }:${comment.remoteSubmit?.error ?? ''}:${comment.threadId ?? ''}:${
-          comment.canResolveThread === true ? '1' : '0'
-        }:${comment.isThreadResolved === true ? '1' : '0'}`,
-    )
+    .map((comment) => {
+      const sectionId = getReviewCommentRendererSectionId(comment) ?? comment.sectionId ?? '';
+      return `${comment.id}:${sectionId}:${comment.side}:${comment.lineNumber}:${
+        comment.startLineNumber ?? ''
+      }:${comment.startSide ?? ''}:${comment.anchor ?? ''}:${getCommentTextDigest(
+        comment.body,
+      )}:${comment.codexReply?.agentId ?? ''}:${comment.codexReply?.status ?? ''}:${getCommentTextDigest(
+        comment.codexReply?.body,
+      )}:${getCommentTextDigest(comment.codexReply?.error)}:${
+        comment.remoteSubmit?.status ?? ''
+      }:${comment.remoteSubmit?.error ?? ''}:${comment.threadId ?? ''}:${
+        comment.canResolveThread === true ? '1' : '0'
+      }:${comment.isThreadResolved === true ? '1' : '0'}`;
+    })
     .join('\0');
 
 const getMarkdownFence = (content: string) => {
@@ -375,21 +493,23 @@ const findReviewPatchRows = (
   }
 };
 
-export function getReviewDraftLineText(
-  state: RepositoryState,
-  draft: Omit<ReviewComment, 'body' | 'id'>,
-) {
+export function getReviewDraftLineText(state: RepositoryState, draft: ReviewCommentCreation) {
   const file = state.files.find((file) => file.path === draft.filePath);
   const section = file?.sections.find((section) => section.id === draft.sectionId);
   if (!file || !section || !draft.lineNumber) {
     return;
   }
-  const match = findReviewPatchRows(file, section, { ...draft, body: '', id: '' }, true);
+  const match = findReviewPatchRows(
+    file,
+    section,
+    { ...draft, body: '', id: '', kind: 'local-note' },
+    true,
+  );
   const row = match?.rows[match.targetIndex];
   return row && getReviewPatchText(row.patchLines, row.patchLineIndex);
 }
 
-const getReviewCommentPatchContext = (
+export const getReviewCommentPatchContext = (
   file: ChangedFile,
   section: DiffSection,
   comment: ReviewComment,
@@ -421,13 +541,122 @@ const getReviewCommentPatchContext = (
   return section.summary?.reason || section.patch.trim() || 'No patch context available.';
 };
 
+const revisionKind = (revision: Revision) => revision.kind ?? 'commit';
+
+const revisionsMatch = (left: Revision, right: Revision) => {
+  const leftKind = revisionKind(left);
+  const rightKind = revisionKind(right);
+  if (leftKind !== rightKind) {
+    return false;
+  }
+  return leftKind !== 'commit' || ('sha' in left && 'sha' in right && left.sha === right.sha);
+};
+
+const rangesMatch = (left: DiffSection['range'], right: DiffSection['range']) =>
+  left != null &&
+  right != null &&
+  revisionsMatch(left.base, right.base) &&
+  revisionsMatch(left.head, right.head);
+
+export const getReviewCommentSection = (
+  file: ChangedFile,
+  comment: Pick<
+    ReviewComment,
+    'anchor' | 'lineNumber' | 'position' | 'side' | 'startLineNumber' | 'startSide'
+  > & { sectionId?: string },
+  showWhitespace: boolean,
+) => {
+  const positionedRange = comment.position?.range;
+  if (positionedRange) {
+    const section = file.sections.find((candidate) =>
+      rangesMatch(candidate.range, positionedRange),
+    );
+    if (section) {
+      return section;
+    }
+  }
+
+  if (comment.sectionId) {
+    const section = file.sections.find((candidate) => candidate.id === comment.sectionId);
+    if (section) {
+      return section;
+    }
+  }
+
+  if (isFileReviewComment(comment)) {
+    return file.sections[0];
+  }
+
+  const side = comment.side ?? 'additions';
+  const line = comment.lineNumber ?? 1;
+  const startLine = comment.startLineNumber ?? line;
+  const startSide = comment.startSide ?? side;
+  return file.sections.find((section) => {
+    const parsed = parseSectionDiffWithOptions(file, section, showWhitespace);
+    return parsed.hunks.some((hunk) => {
+      let oldLine = hunk.deletionStart;
+      let newLine = hunk.additionStart;
+      let hasStart = false;
+      let hasEnd = false;
+      for (const content of hunk.hunkContent) {
+        if (content.type === 'context') {
+          if (
+            (startSide === 'additions' &&
+              startLine >= newLine &&
+              startLine < newLine + content.lines) ||
+            (startSide === 'deletions' &&
+              startLine >= oldLine &&
+              startLine < oldLine + content.lines)
+          ) {
+            hasStart = true;
+          }
+          if (
+            (side === 'additions' && line >= newLine && line < newLine + content.lines) ||
+            (side === 'deletions' && line >= oldLine && line < oldLine + content.lines)
+          ) {
+            hasEnd = true;
+          }
+          oldLine += content.lines;
+          newLine += content.lines;
+          continue;
+        }
+        if (side === 'deletions' && line >= oldLine && line < oldLine + content.deletions) {
+          hasEnd = true;
+        }
+        if (
+          startSide === 'deletions' &&
+          startLine >= oldLine &&
+          startLine < oldLine + content.deletions
+        ) {
+          hasStart = true;
+        }
+        if (side === 'additions' && line >= newLine && line < newLine + content.additions) {
+          hasEnd = true;
+        }
+        if (
+          startSide === 'additions' &&
+          startLine >= newLine &&
+          startLine < newLine + content.additions
+        ) {
+          hasStart = true;
+        }
+        oldLine += content.deletions;
+        newLine += content.additions;
+      }
+      return hasStart && hasEnd;
+    });
+  });
+};
+
 export const buildReviewCommentsMarkdown = (
   files: ReadonlyArray<ChangedFile>,
   comments: ReadonlyArray<ReviewComment>,
   showWhitespace: boolean,
   prefix?: string,
 ) => {
-  const pendingComments = comments.filter((comment) => !comment.isReadOnly && comment.body.trim());
+  const pendingComments = comments.filter(
+    (comment): comment is ReviewDraft => isReviewDraft(comment) && Boolean(comment.body.trim()),
+  );
   const filesByPath = new Map(files.map((file) => [file.path, file]));
   const orderedComments = pendingComments.sort((left, right) => {
     const leftFileIndex = files.findIndex((file) => file.path === left.filePath);
@@ -442,7 +671,7 @@ export const buildReviewCommentsMarkdown = (
   const markdown = orderedComments
     .map((comment, index) => {
       const file = filesByPath.get(comment.filePath);
-      const section = file?.sections.find((candidate) => candidate.id === comment.sectionId);
+      const section = file ? getReviewCommentSection(file, comment, showWhitespace) : undefined;
       const context =
         file && section
           ? getReviewCommentPatchContext(file, section, comment, showWhitespace)
@@ -464,59 +693,88 @@ export const buildReviewCommentsMarkdown = (
   return markdown ? `${resolvedPrefix}${markdown}` : '';
 };
 
+const toReviewDraftFromStored = (
+  draft: StoredReviewDraft,
+  kind: 'local-note' | 'provider-draft',
+): LocalReviewNote | ProviderCommentDraft =>
+  kind === 'provider-draft' ? { ...draft, kind: 'provider-draft' } : { ...draft, kind: 'local-note' };
+
 export const getReviewCommentsFromState = (
   state: RepositoryState,
-): ReadonlyArray<ReviewComment> => [
-  ...(state.savedDrafts ?? []),
-  ...(state.reviewComments ?? []).flatMap((comment) => {
+  destination: 'provider' | 'share' = 'provider',
+): ReadonlyArray<RenderedSubmittedReviewComment> =>
+  (state.reviewComments ?? []).map((comment) => {
     const file = state.files.find((candidate) => candidate.path === comment.filePath);
-    const section =
-      file?.sections.find((candidate) => candidate.id === comment.sectionId) ?? file?.sections[0];
-    return section
-      ? [
-          {
-            author: comment.author,
-            body: comment.body,
-            ...(comment.canDelete ? { canDelete: true } : {}),
-            ...(comment.canEdit ? { canEdit: true } : {}),
-            ...(comment.canReplyThread === false ? { canReplyThread: false } : {}),
-            ...(comment.canResolveThread ? { canResolveThread: true } : {}),
-            filePath: comment.filePath,
-            id: comment.id,
-            ...(comment.isOutdated ? { isOutdated: true } : {}),
-            isReadOnly: true,
-            ...(comment.isThreadResolved ? { isThreadResolved: true } : {}),
-            ...(comment.anchor === 'file' ? { anchor: 'file' as const } : {}),
-            ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
-            sectionId: section.id,
-            ...(comment.side ? { side: comment.side } : {}),
-            ...getReviewCommentRangeProps(comment),
-            submittedAt: comment.submittedAt,
-            ...(comment.threadId ? { threadId: comment.threadId } : {}),
-            url: comment.url,
-          },
-        ]
-      : [];
-  }),
-];
+    const section = file ? getReviewCommentSection(file, comment, false) : undefined;
+    const common = {
+      author: comment.author,
+      body: comment.body,
+      ...(comment.canDelete ? { canDelete: true } : {}),
+      ...(comment.canEdit ? { canEdit: true } : {}),
+      ...(comment.canReplyThread === false ? { canReplyThread: false } : {}),
+      ...(comment.canResolveThread ? { canResolveThread: true } : {}),
+      filePath: comment.filePath,
+      id: comment.id,
+      ...(comment.isOutdated ? { isOutdated: true } : {}),
+      isReadOnly: true as const,
+      kind: 'submitted-comment' as const,
+      ...(comment.isThreadResolved ? { isThreadResolved: true } : {}),
+      ...(comment.anchor === 'file' ? { anchor: 'file' as const } : {}),
+      ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
+      ...(section ? { resolvedSectionId: section.id } : {}),
+      ...(comment.side ? { side: comment.side } : {}),
+      ...getReviewCommentRangeProps(comment),
+      ...(comment.submittedAt ? { submittedAt: comment.submittedAt } : {}),
+      ...(comment.threadId ? { threadId: comment.threadId } : {}),
+      ...(comment.url ? { url: comment.url } : {}),
+    };
+
+    return destination === 'share'
+      ? {
+          ...common,
+          destination,
+          ...(comment.position ? { position: comment.position } : {}),
+          ...(comment.sectionId ? { sectionId: comment.sectionId } : {}),
+        }
+      : {
+          ...common,
+          destination,
+          ...(comment.position && isProviderReviewCommentPosition(comment.position)
+            ? { position: comment.position }
+            : {}),
+        };
+  });
+
+export const getInitialReviewCommentsFromState = (
+  state: RepositoryState,
+): ReadonlyArray<ReviewComment> => {
+  const draftKind = state.source.type === 'pull-request' ? 'provider-draft' : 'local-note';
+  return [
+    ...(state.savedDrafts ?? []).map((draft) => toReviewDraftFromStored(draft, draftKind)),
+    ...getReviewCommentsFromState(state),
+  ];
+};
 
 // Retain empty editors, thread replies, and in-flight UI state when reloading durable drafts.
 export const mergeSavedReviewDrafts = (
-  saved: ReadonlyArray<ReviewComment>,
+  saved: ReadonlyArray<StoredReviewDraft>,
   current: ReadonlyArray<ReviewComment>,
-) => {
+  draftKind: 'local-note' | 'provider-draft' = 'local-note',
+): ReadonlyArray<ReviewComment> => {
   const previous = new Map(current.map((comment) => [comment.id, comment]));
   const drafts = saved.map((draft) => {
     const local = previous.get(draft.id);
     previous.delete(draft.id);
-    return local?.body === draft.body &&
+    return local &&
+      isReviewDraft(local) &&
+      local.body === draft.body &&
       local.reviewedHead === draft.reviewedHead &&
       local.reviewedBase === draft.reviewedBase
       ? local
-      : draft;
+      : toReviewDraftFromStored(draft, draftKind);
   });
   return [...previous.values()]
-    .filter((comment) => comment.isReadOnly || comment.threadId || !comment.body.trim())
+    .filter((comment) => !isReviewDraft(comment) || comment.threadId || !comment.body.trim())
     .concat(drafts);
 };
 
@@ -525,13 +783,17 @@ export const getRefreshedReviewComments = (
   currentComments: ReadonlyArray<ReviewComment>,
 ): ReadonlyArray<ReviewComment> =>
   state.savedDrafts
-    ? mergeSavedReviewDrafts(state.savedDrafts, [
-        ...getReviewCommentsFromState({ ...state, savedDrafts: undefined }),
-        ...currentComments.filter((comment) => !comment.isReadOnly),
-      ])
+    ? mergeSavedReviewDrafts(
+        state.savedDrafts,
+        [
+          ...getReviewCommentsFromState({ ...state, savedDrafts: undefined }),
+          ...currentComments.filter(isReviewDraft),
+        ],
+        state.source.type === 'pull-request' ? 'provider-draft' : 'local-note',
+      )
     : mergeReviewComments(
         getReviewCommentsFromState(state),
-        currentComments.filter((comment) => !comment.isReadOnly),
+        currentComments.filter(isReviewDraft),
       );
 
 export const getVisibleReviewComments = (

@@ -223,14 +223,21 @@ const splitPatchByPath = (rawPatch) => {
 /**
  * @param {string} repoRoot
  * @param {WorkingTreeSectionKind} kind
- * @param {{showWhitespace?: boolean}} [options]
+ * @param {{head?: string; showWhitespace?: boolean}} [options]
  * @returns {Promise<Map<string, {binary: boolean; patch: string}>>}
  */
 const readPatchMap = async (repoRoot, kind, options = {}) => {
   const whitespaceArgs = getWhitespaceDiffArgs(options);
   const args =
     kind === 'staged'
-      ? ['diff', '--cached', '--patch', '--no-ext-diff', ...whitespaceArgs]
+      ? [
+          'diff',
+          '--cached',
+          '--patch',
+          '--no-ext-diff',
+          ...whitespaceArgs,
+          ...(options.head ? [options.head] : []),
+        ]
       : ['diff', '--patch', '--no-ext-diff', ...whitespaceArgs];
   return splitPatchByPath(await git(repoRoot, args));
 };
@@ -312,12 +319,13 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
   const repoRoot =
     options.repositoryRoot || (await git(launchPath, ['rev-parse', '--show-toplevel'])).trim();
   const shouldUsePatchOnly = options.eagerContents === false;
-  const [watcherStatus, untrackedItems, stagedPatches, unstagedPatches] = await Promise.all([
+  const [watcherStatus, untrackedItems, rawHead, unstagedPatches] = await Promise.all([
     git(repoRoot, ['--no-optional-locks', 'status', '--porcelain=v2', '--branch', '-z', '-uall']),
     listUntrackedItems(repoRoot),
-    shouldUsePatchOnly ? readPatchMap(repoRoot, 'staged', options) : new Map(),
+    gitOrEmpty(repoRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']),
     shouldUsePatchOnly ? readPatchMap(repoRoot, 'unstaged', options) : new Map(),
   ]);
+  const head = rawHead.trim();
   const initialWatcherSnapshot = createRepositoryWatcherSnapshot(
     repoRoot,
     parseRepositoryWatcherStatus(watcherStatus),
@@ -326,6 +334,9 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
     ...parsePorcelainV2Status(watcherStatus).filter(({ untracked }) => !untracked),
     ...untrackedItems,
   ].sort(fileSort);
+  const stagedPatches = shouldUsePatchOnly
+    ? await readPatchMap(repoRoot, 'staged', { ...options, head })
+    : new Map();
   /** @type {Array<ChangedFile>} */
   const files = [];
 
@@ -336,6 +347,7 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
     if (item.staged) {
       sections.push(
         await createSection(repoRoot, item, 'staged', {
+          head,
           patch: stagedPatches.get(item.path),
           patchOnly: shouldUsePatchOnly,
           showWhitespace: options.showWhitespace,
@@ -346,6 +358,7 @@ const readWorkingTreeState = async (launchPath, options = {}) => {
     if (item.unstaged) {
       sections.push(
         await createSection(repoRoot, item, 'unstaged', {
+          head,
           patch: item.status === 'conflicted' ? undefined : unstagedPatches.get(item.path),
           patchOnly: shouldUsePatchOnly,
           showWhitespace: options.showWhitespace,

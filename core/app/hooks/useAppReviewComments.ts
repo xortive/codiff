@@ -1,9 +1,27 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
 import type { CodiffAgentBackend } from '../../config/types.ts';
-import type { ReviewComment } from '../../lib/app-types.ts';
+import type {
+  LocalReviewNote,
+  ProviderCommentDraft,
+  ReviewComment,
+  ReviewCommentCreation,
+  ReviewDraft,
+} from '../../lib/app-types.ts';
 import {
   getReviewCommentRangeProps,
   getReviewDraftLineText,
+  isLocalReviewNote,
+  isProviderCommentDraft,
+  isProviderInlineComment,
+  isReviewDraft,
   mergeSavedReviewDrafts,
 } from '../../lib/review-comments.ts';
 import type { RepositoryState, ReviewAssistantRequest } from '../../types.ts';
@@ -11,6 +29,7 @@ import { useReviewCommentDrafts } from './useReviewCommentDrafts.ts';
 
 type UseAppReviewCommentsOptions = {
   agentId?: CodiffAgentBackend;
+  draftKind: ReviewDraft['kind'];
   initialReviewComments?: ReadonlyArray<ReviewComment>;
   isSubmittingReview?: boolean;
   onCommentFileChange: (filePath: string) => void;
@@ -19,6 +38,7 @@ type UseAppReviewCommentsOptions = {
 
 export function useAppReviewComments({
   agentId = 'codex',
+  draftKind,
   initialReviewComments = [],
   isSubmittingReview = false,
   onCommentFileChange,
@@ -28,6 +48,7 @@ export function useAppReviewComments({
     useState<ReadonlyArray<ReviewComment>>(initialReviewComments);
   const commentDrafts = useReviewCommentDrafts({
     comments: reviewComments,
+    draftKind,
     onCommentFileChange,
     setComments: setReviewComments,
   });
@@ -41,8 +62,7 @@ export function useAppReviewComments({
   } = commentDrafts;
 
   const createComment = useCallback(
-    (comment: Omit<ReviewComment, 'body' | 'id'>) => {
-      const state = stateRef.current;
+    (comment: ReviewCommentCreation) => {
       const source = state?.source;
       if (state?.draftScope && !comment.threadId) {
         comment = { ...comment, lineText: getReviewDraftLineText(state, comment) };
@@ -81,7 +101,11 @@ export function useAppReviewComments({
         return;
       }
       const before = reviewCommentsRef.current;
-      const after = mergeSavedReviewDrafts(saved, before);
+      const after = mergeSavedReviewDrafts(
+        saved,
+        before,
+        stateRef.current?.source.type === 'pull-request' ? 'provider-draft' : 'local-note',
+      );
       const prior = new Set(before);
       const next = new Set(after);
       const paths = new Set(
@@ -117,7 +141,7 @@ export function useAppReviewComments({
         !scope ||
         !window.codiff.changeReviewDraft ||
         !comment ||
-        comment.isReadOnly ||
+        !isReviewDraft(comment) ||
         comment.threadId
       ) {
         return;
@@ -208,10 +232,10 @@ export function useAppReviewComments({
   );
 
   const updateCodexReply = useCallback(
-    (commentId: string, filePath: string, codexReply: NonNullable<ReviewComment['codexReply']>) => {
+    (commentId: string, filePath: string, codexReply: NonNullable<ReviewDraft['codexReply']>) => {
       setReviewComments((current) =>
         current.map((comment) =>
-          comment.id === commentId
+          comment.id === commentId && isReviewDraft(comment)
             ? {
                 ...comment,
                 codexReply,
@@ -225,7 +249,7 @@ export function useAppReviewComments({
   );
 
   const askCodex = useCallback(
-    (comment: ReviewComment) => {
+    (comment: ReviewDraft) => {
       const currentState = stateRef.current;
       if (
         !currentState ||
@@ -278,12 +302,40 @@ export function useAppReviewComments({
     [agentId, stateRef, updateCodexReply],
   );
 
+  const localReviewNotes = reviewComments.filter(isLocalReviewNote);
+  const providerDrafts = reviewComments.filter(isProviderCommentDraft);
+  const providerInlineComments = reviewComments.filter(isProviderInlineComment);
+  const setLocalReviewNotes = useCallback<Dispatch<SetStateAction<ReadonlyArray<LocalReviewNote>>>>(
+    (update) => {
+      setReviewComments((current) => {
+        const currentNotes = current.filter(isLocalReviewNote);
+        const nextNotes = typeof update === 'function' ? update(currentNotes) : update;
+        return [...current.filter((comment) => !isLocalReviewNote(comment)), ...nextNotes];
+      });
+    },
+    [],
+  );
+  const setProviderDrafts = useCallback<
+    Dispatch<SetStateAction<ReadonlyArray<ProviderCommentDraft>>>
+  >((update) => {
+    setReviewComments((current) => {
+      const currentDrafts = current.filter(isProviderCommentDraft);
+      const nextDrafts = typeof update === 'function' ? update(currentDrafts) : update;
+      return [...current.filter((comment) => !isProviderCommentDraft(comment)), ...nextDrafts];
+    });
+  }, []);
+
   return {
     ...commentDrafts,
     askCodex,
     createComment,
     deleteComment,
+    localReviewNotes,
+    providerDrafts,
+    providerInlineComments,
     reviewComments,
+    setLocalReviewNotes,
+    setProviderDrafts,
     setReviewComments,
     updateActiveReviewCommentDraft: onDraftChange,
     updateComment,
