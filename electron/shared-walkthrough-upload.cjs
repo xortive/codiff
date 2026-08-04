@@ -21,21 +21,52 @@ const sanitizeSharedWalkthroughSnapshot = (snapshot) => {
       repo && typeof repo === 'object' && 'root' in repo
         ? { ...repo, root: REDACTED_REPOSITORY_ROOT }
         : repo;
+    const sanitizeNarrativeContent = (content) => {
+      if (!content || typeof content !== 'object') {
+        return content;
+      }
+      const { context: _contentContext, ...rest } = content;
+      return {
+        ...rest,
+        ...(rest.repo ? { repo: sanitizeRepo(rest.repo) } : {}),
+      };
+    };
     if (
       walkthrough.version === 5 &&
       walkthrough.narrative &&
       typeof walkthrough.narrative === 'object'
     ) {
-      const { context: _narrativeContext, ...narrativeWithoutContext } = walkthrough.narrative;
-      walkthrough = {
-        ...walkthroughWithoutContext,
-        narrative: {
-          ...narrativeWithoutContext,
-          ...(narrativeWithoutContext.repo
-            ? { repo: sanitizeRepo(narrativeWithoutContext.repo) }
-            : {}),
-        },
-      };
+      const narrative = walkthrough.narrative;
+      if (narrative.structure === 'commit-by-commit' && Array.isArray(narrative.units)) {
+        walkthrough = {
+          ...walkthroughWithoutContext,
+          narrative: {
+            ...narrative,
+            units: narrative.units.map((unit) =>
+              unit && typeof unit === 'object'
+                ? { ...unit, content: sanitizeNarrativeContent(unit.content) }
+                : unit,
+            ),
+          },
+        };
+      } else if (
+        'content' in narrative &&
+        narrative.content &&
+        typeof narrative.content === 'object'
+      ) {
+        walkthrough = {
+          ...walkthroughWithoutContext,
+          narrative: {
+            ...narrative,
+            content: sanitizeNarrativeContent(narrative.content),
+          },
+        };
+      } else {
+        walkthrough = {
+          ...walkthroughWithoutContext,
+          narrative: sanitizeNarrativeContent(narrative),
+        };
+      }
     } else {
       walkthrough = {
         ...walkthroughWithoutContext,

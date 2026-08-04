@@ -198,7 +198,7 @@ fn desktop_and_terminal_resolve_the_same_authored_hunks_and_notes() {
         (async () => {
             const state = await readRepositoryState(process.argv[1]);
             const input = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
-            console.log(JSON.stringify((await normalizeNarrativeWalkthrough(input, state.files)).narrative.chapters[0].stops[0]));
+            console.log(JSON.stringify((await normalizeNarrativeWalkthrough(input, state.files)).narrative.content.chapters[0].stops[0]));
         })().catch(error => { console.error(error); process.exitCode = 1; });
     "#;
     let output = Command::new("node")
