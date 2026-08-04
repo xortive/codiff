@@ -15,6 +15,7 @@ import type {
   CodeViewOptions,
   CodeViewScrollTarget,
   DiffLineAnnotation,
+  ExpansionDirections,
   FileDiffLoadedFiles,
   FileDiffMetadata,
   LineAnnotation,
@@ -119,6 +120,12 @@ import {
   shouldDiscardReviewCommentOnEscape,
   updateStickyHeaderState,
 } from '../../lib/review-comments.ts';
+import {
+  getReviewContextExpansionState,
+  reviewContextExpansionDigest,
+  reviewContextExpansionProjectionKey,
+  type ReviewContextExpansionState,
+} from '../../lib/review-context-expansion.ts';
 import { getReviewIdentity, isReviewIdentityViewed } from '../../lib/review-identity.ts';
 import { applySearchHighlights } from '../../lib/search-highlights.ts';
 import { getSourceKey } from '../../lib/source.ts';
@@ -162,6 +169,15 @@ import { useCopiedState } from './useCopiedState.ts';
 
 const emptyMarkdownPreviewSectionIds = new Set<string>();
 const emptyExpandedReviewKeys = new Set<string>();
+const emptyPendingContextKeys: ReadonlySet<string> = new Set();
+const reviewContextExpansionByProjection = new Map<string, ReviewContextExpansionState>();
+type ContextExpansionInstance = {
+  expandHunk: (
+    hunkIndex: number,
+    direction: ExpansionDirections,
+    expansionLineCountOverride?: number,
+  ) => void;
+};
 let markdownPreviewModule: Promise<typeof import('./MarkdownPreviewDocument.tsx')> | undefined;
 const loadMarkdownPreview = () =>
   (markdownPreviewModule ??= import('./MarkdownPreviewDocument.tsx'));
@@ -1149,19 +1165,17 @@ function ImageDiffPreview({
   loadImageContent,
   onLayoutReady,
   section,
-  source,
 }: {
   file: ChangedFile;
-  loadImageContent: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
+  loadImageContent: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
   onLayoutReady: (sectionId: string) => void;
   section: DiffSection;
-  source: ResolvedReviewSource;
 }) {
   const loadingResult: DiffImageContentResult = {
     reason: 'Loading image...',
     status: 'unavailable',
   };
-  const requestKey = `${file.fingerprint}:${section.id}:${JSON.stringify(source)}`;
+  const requestKey = `${file.fingerprint}:${section.id}`;
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
   const [mode, setMode] = useState<ImagePreviewMode>('slider');
   const sliderStageRef = useRef<HTMLDivElement>(null);
@@ -1233,11 +1247,7 @@ function ImageDiffPreview({
     let canceled = false;
     const activeRequestKey = requestKey;
 
-    loadImageContent({
-      kind: section.kind,
-      path: file.path,
-      source,
-    })
+    loadImageContent(file, section)
       .then((nextResult) => {
         if (!canceled) {
           setLoadState({
@@ -1261,7 +1271,7 @@ function ImageDiffPreview({
     return () => {
       canceled = true;
     };
-  }, [file.path, loadImageContent, requestKey, section.kind, source]);
+  }, [file, loadImageContent, requestKey, section]);
 
   useEffect(() => {
     onLayoutReady(section.id);
@@ -2389,6 +2399,22 @@ const createFileReviewBlocks = (
     id: `file:${file.path}`,
   }));
 
+const getReviewCodeProjectionKey = (
+  blocks: ReadonlyArray<ReviewDiffBlock> | undefined,
+  files: ReadonlyArray<ChangedFile>,
+  showWhitespace: boolean,
+) => {
+  const projectedFiles = (blocks ?? createFileReviewBlocks(files))
+    .map((block) => block.file)
+    .filter((file): file is ChangedFile => file != null)
+    .map((file) => ({
+      fingerprint: file.fingerprint,
+      path: file.path,
+      sections: file.sections.map((section) => section.id),
+    }));
+  return JSON.stringify({ files: projectedFiles, showWhitespace });
+};
+
 const getBlockItemId = (block: FileReviewDiffBlock, section: DiffSection) =>
   block.itemIdPrefix ? `${block.itemIdPrefix}:${getItemId(section)}` : getItemId(section);
 
@@ -2631,6 +2657,23 @@ const getHunkSelectionRange = (
 const isSameSelection = (a: SelectedLineRange, b: SelectedLineRange) =>
   a.start === b.start && a.end === b.end && a.side === b.side;
 
+const isReviewContextCandidate = (section: DiffSection) =>
+  section.summary?.canLoad !== false &&
+  section.loadState !== 'error' &&
+  !section.binary &&
+  section.patch.trim().length > 0 &&
+  section.oldFile == null &&
+  section.newFile == null;
+
+const disableNonLoadablePartialDiff = (
+  fileDiff: FileDiffMetadata,
+  section: DiffSection,
+): FileDiffMetadata =>
+  fileDiff.isPartial &&
+  (section.summary?.canLoad === false || section.loadState === 'error' || section.binary)
+    ? { ...fileDiff, isPartial: false }
+    : fileDiff;
+
 export function ReviewCodeView({
   activeSearchMatch,
   agentId,
@@ -2684,6 +2727,8 @@ export function ReviewCodeView({
   onUpdateSourceTitle,
   onUploadSourceDescriptionAsset,
   renderMarkdownAs = 'preview',
+  resolveImage,
+  resolveSectionContents,
   reviewIdentityByPath,
   scrollTarget,
   searchQuery,
@@ -2755,6 +2800,11 @@ export function ReviewCodeView({
   onUpdateSourceTitle?: (title: string) => Promise<void> | void;
   onUploadSourceDescriptionAsset?: (file: File) => Promise<string> | string;
   renderMarkdownAs?: CodiffPreferences['renderMarkdownAs'];
+  resolveImage?: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
+  resolveSectionContents?: (
+    file: ChangedFile,
+    section: DiffSection,
+  ) => Promise<FileDiffLoadedFiles>;
   reviewIdentityByPath?: ReadonlyMap<string, ReviewIdentity>;
   scrollTarget: ReviewScrollTarget | null;
   searchQuery: string;
@@ -2915,6 +2965,20 @@ export function ReviewCodeView({
   const stickyHeaderFrameRef = useRef<number | null>(null);
 
   const reviewBlocks = useMemo(() => blocks ?? createFileReviewBlocks(files), [blocks, files]);
+  const codeProjectionKey = useMemo(
+    () => getReviewCodeProjectionKey(blocks, files, showWhitespace),
+    [blocks, files, showWhitespace],
+  );
+  const codeViewContainerRef = useRef<HTMLDivElement>(null);
+  const appliedExpansionDigestByInstanceRef = useRef(new WeakMap<object, string>());
+  const [pendingContextHydration, setPendingContextHydration] = useState<{
+    keys: ReadonlySet<string>;
+    projectionKey: string;
+  }>(() => ({ keys: new Set(), projectionKey: codeProjectionKey }));
+  const pendingContextHydrationKeys =
+    pendingContextHydration.projectionKey === codeProjectionKey
+      ? pendingContextHydration.keys
+      : emptyPendingContextKeys;
   const commentLookup = useMemo(() => {
     const map = new Map<string, ReviewComment>();
     for (const comment of comments) {
@@ -3025,7 +3089,8 @@ export function ReviewCodeView({
       const walkthroughNote = getBlockWalkthroughNote(block, walkthroughNotes);
       const blockCommentsBySection = groupReviewCommentsBySection(block.comments ?? []);
 
-      for (const [index, { fileDiff, section }] of sections.entries()) {
+      for (const [index, { fileDiff: parsedFileDiff, section }] of sections.entries()) {
+        const fileDiff = disableNonLoadablePartialDiff(parsedFileDiff, section);
         const baseItemId = getItemId(section);
         const id = getBlockItemId(block, section);
         nextItemBlockId.set(id, block.id);
@@ -3033,8 +3098,7 @@ export function ReviewCodeView({
         searchTargets.push({ fileDiff, itemId: id, path: file.path });
         nextSearchTargetsByBaseItemId.set(baseItemId, searchTargets);
         const markdownPreview = getMarkdownPreviewContents(file, section, fileDiff);
-        const canRenderImage =
-          onLoadImageContent != null && canRenderImagePreview(file.path, section);
+        const canRenderImage = resolveImage != null && canRenderImagePreview(file.path, section);
         const canRenderMarkdown = markdownPreview != null;
         const canEditMarkdown =
           canRenderMarkdown &&
@@ -3257,8 +3321,8 @@ export function ReviewCodeView({
     markdownPreviewSections,
     editingMarkdownSections,
     markdownContentsVersion,
-    onLoadImageContent,
     renderMarkdownAs,
+    resolveImage,
     reviewBlocks,
     selectedPath,
     showWhitespace,
@@ -3341,6 +3405,111 @@ export function ReviewCodeView({
       }
     };
   }, [headerHeight, itemMetadata, items, readingContextKey]);
+
+  const getSectionExpansionKey = useCallback(
+    (itemId: string) => {
+      const meta = itemMetadata.get(itemId);
+      return meta
+        ? reviewContextExpansionProjectionKey(
+            codeProjectionKey,
+            meta.file.fingerprint,
+            meta.section.id,
+          )
+        : null;
+    },
+    [codeProjectionKey, itemMetadata],
+  );
+
+  const restoreExpansionForItem = useCallback(
+    (item: CodeViewItem<ReviewAnnotationMetadata>, instance: ContextExpansionInstance) => {
+      if (item.type !== 'diff') {
+        return;
+      }
+      const sectionKey = getSectionExpansionKey(item.id);
+      if (!sectionKey) {
+        return;
+      }
+      const state = reviewContextExpansionByProjection.get(sectionKey);
+      const marker = `${sectionKey}:${reviewContextExpansionDigest(state)}`;
+      if (appliedExpansionDigestByInstanceRef.current.get(instance) === marker) {
+        return;
+      }
+      appliedExpansionDigestByInstanceRef.current.set(instance, marker);
+      for (const [hunkIndex, region] of state ?? []) {
+        if (region.fromStart > 0) {
+          instance.expandHunk(hunkIndex, 'up', region.fromStart);
+        }
+        if (region.fromEnd > 0) {
+          instance.expandHunk(hunkIndex, 'down', region.fromEnd);
+        }
+      }
+    },
+    [getSectionExpansionKey],
+  );
+
+  const recordExpansionClick = useCallback(
+    (event: MouseEvent) => {
+      const path = event.composedPath();
+      const elements = path.filter(
+        (value): value is HTMLElement =>
+          typeof value === 'object' &&
+          value !== null &&
+          'hasAttribute' in value &&
+          typeof value.hasAttribute === 'function',
+      );
+      const separator = elements.find((element) => element.hasAttribute('data-expand-index'));
+      const hunkIndex = Number.parseInt(separator?.getAttribute('data-expand-index') ?? '', 10);
+      if (!Number.isFinite(hunkIndex)) {
+        return;
+      }
+      const direction = elements.some((element) => element.hasAttribute('data-expand-up'))
+        ? 'up'
+        : elements.some((element) => element.hasAttribute('data-expand-down'))
+          ? 'down'
+          : 'both';
+      const expandAll =
+        event.shiftKey ||
+        elements.some((element) => element.hasAttribute('data-expand-all-button'));
+      const viewer = codeViewRef.current?.getInstance();
+      const renderedItem = viewer
+        ?.getRenderedItems()
+        .find((candidate) => path.includes(candidate.element));
+      if (!renderedItem || renderedItem.type !== 'diff') {
+        return;
+      }
+      const sectionKey = getSectionExpansionKey(renderedItem.id);
+      if (!sectionKey) {
+        return;
+      }
+      const nextState = getReviewContextExpansionState(
+        reviewContextExpansionByProjection.get(sectionKey),
+        hunkIndex,
+        direction,
+        diffContextExpansionLineCount,
+        expandAll,
+      );
+      reviewContextExpansionByProjection.set(sectionKey, nextState);
+      appliedExpansionDigestByInstanceRef.current.set(
+        renderedItem.instance,
+        `${sectionKey}:${reviewContextExpansionDigest(nextState)}`,
+      );
+    },
+    [getSectionExpansionKey],
+  );
+
+  const setCodeViewContainer = useCallback((element: HTMLDivElement | null) => {
+    codeViewContainerRef.current = element;
+    setCodeViewElement(element);
+  }, []);
+
+  useEffect(() => {
+    const container = codeViewElement ?? codeViewContainerRef.current;
+    if (!container) {
+      return;
+    }
+    container.addEventListener('click', recordExpansionClick);
+    return () => container.removeEventListener('click', recordExpansionClick);
+  }, [codeViewElement, recordExpansionClick]);
 
   const codeViewItems = useMemo<ReadonlyArray<CodeViewItem<ReviewAnnotationMetadata>>>(() => {
     if (items.length > 0 || !sourceDescriptionItemId) {
@@ -3736,8 +3905,14 @@ export function ReviewCodeView({
   // Lets the library fetch full file contents when the user expands unchanged
   // context on a patch-only diff; the partial FileDiffMetadata is hydrated in
   // place (see `parseSectionDiffWithOptions` for the identity contract).
+  const sectionContentsLoader = resolveSectionContents ?? onLoadSectionContents;
   const loadDiffFiles = useMemo(() => {
-    if (!onLoadSectionContents) {
+    const hasSupportedPartialSection =
+      sectionContentsLoader != null &&
+      reviewBlocks.some((block) =>
+        block.file?.sections.some((section) => isReviewContextCandidate(section)),
+      );
+    if (!hasSupportedPartialSection) {
       return undefined;
     }
 
@@ -3749,9 +3924,37 @@ export function ReviewCodeView({
         );
       }
 
-      return loadSectionContents(target.file, target.section, onLoadSectionContents);
+      if (!sectionContentsLoader) {
+        return Promise.reject(
+          new Error(`Full review context is unavailable for '${target.file.path}'.`),
+        );
+      }
+
+      return loadSectionContents(target.file, target.section, async (file, section) => {
+        const key = reviewContextExpansionProjectionKey(
+          codeProjectionKey,
+          file.fingerprint,
+          section.id,
+        );
+        setPendingContextHydration((current) => ({
+          keys: new Set(current.projectionKey === codeProjectionKey ? current.keys : []).add(key),
+          projectionKey: codeProjectionKey,
+        }));
+        try {
+          return await sectionContentsLoader(file, section);
+        } finally {
+          setPendingContextHydration((current) => {
+            if (current.projectionKey !== codeProjectionKey) {
+              return current;
+            }
+            const next = new Set(current.keys);
+            next.delete(key);
+            return { keys: next, projectionKey: codeProjectionKey };
+          });
+        }
+      });
     };
-  }, [onLoadSectionContents]);
+  }, [codeProjectionKey, reviewBlocks, sectionContentsLoader]);
 
   const codeViewOptions: CodeViewOptions<ReviewAnnotationMetadata, undefined> = useMemo(
     () =>
@@ -3888,7 +4091,7 @@ export function ReviewCodeView({
 
           createCommentForRange(range, context);
         },
-        onPostRender: (node, _instance, phase, context) => {
+        onPostRender: (node, instance, phase, context) => {
           if (phase !== 'unmount') {
             onReady?.();
           }
@@ -3898,7 +4101,7 @@ export function ReviewCodeView({
           if (
             !isReadOnly &&
             phase !== 'unmount' &&
-            onLoadSectionContents &&
+            sectionContentsLoader &&
             context.item.type === 'diff' &&
             metadata &&
             !metadata.isCollapsed &&
@@ -3910,7 +4113,7 @@ export function ReviewCodeView({
             loadingMarkdownPreviews.current.add(context.item.fileDiff);
             // Retry a failed load once; if it fails again, the file stays a text diff.
             const load = () =>
-              loadSectionContents(metadata.file, metadata.section, onLoadSectionContents);
+              loadSectionContents(metadata.file, metadata.section, sectionContentsLoader);
             void load()
               .catch(() => load())
               .then(() => setMarkdownContentsVersion((version) => version + 1))
@@ -3941,6 +4144,22 @@ export function ReviewCodeView({
             'codiff-loading-summary-item',
             Boolean(metadata && loadingSectionIds.has(metadata.section.id)),
           );
+          node.classList.toggle(
+            'codiff-loading-context-item',
+            Boolean(
+              metadata &&
+              pendingContextHydrationKeys.has(
+                reviewContextExpansionProjectionKey(
+                  codeProjectionKey,
+                  metadata.file.fingerprint,
+                  metadata.section.id,
+                ),
+              ),
+            ),
+          );
+          if (phase !== 'unmount' && 'expandHunk' in instance) {
+            restoreExpansionForItem(context.item, instance);
+          }
           if (definitionModifierActiveRef.current) {
             window.requestAnimationFrame(() => {
               if (
@@ -3966,6 +4185,7 @@ export function ReviewCodeView({
     [
       bottomInset,
       cancelPendingEmptyCommentDeletes,
+      codeProjectionKey,
       createCommentForRange,
       diffStyle,
       expandUnchanged,
@@ -3978,8 +4198,10 @@ export function ReviewCodeView({
       onCreateComment,
       onFindDefinitions,
       onLoadSection,
-      onLoadSectionContents,
       onReady,
+      pendingContextHydrationKeys,
+      restoreExpansionForItem,
+      sectionContentsLoader,
       selectedHeaderItemIds,
       showWhitespace,
       source,
@@ -5005,13 +5227,12 @@ export function ReviewCodeView({
     ) => {
       if (annotation.metadata.type === 'image-preview') {
         const meta = itemMetadata.get(item.id);
-        return meta && onLoadImageContent ? (
+        return meta && resolveImage ? (
           <ImageDiffPreview
             file={meta.file}
-            loadImageContent={onLoadImageContent}
+            loadImageContent={resolveImage}
             onLayoutReady={markImagePreviewLayoutReady}
             section={meta.section}
-            source={source}
           />
         ) : null;
       }
@@ -5099,7 +5320,7 @@ export function ReviewCodeView({
       markCommentLayoutChanged,
       onAskCodex,
       onCommentDraftChange,
-      onLoadImageContent,
+      resolveImage,
       onResolveThread,
       onSaveCommentEdit,
       onSubmitComment,
@@ -5107,7 +5328,6 @@ export function ReviewCodeView({
       renderComments,
       replyToThread,
       setMarkdownEditorRef,
-      source,
       sourceKey,
       supportsReviewCommentActions,
     ],
@@ -5153,7 +5373,7 @@ export function ReviewCodeView({
   const codeView = (
     <CodeView
       className={`code-view${compactHeaders ? ' compact-file-headers' : ''}`}
-      containerRef={setCodeViewElement}
+      containerRef={setCodeViewContainer}
       disableWorkerPool={disableWorkerPool}
       editorOptions={codeEditing.editorOptions}
       items={codeEditing.items}
@@ -5180,7 +5400,7 @@ export function ReviewCodeView({
     >
       <CodeView
         className={`code-view${compactHeaders ? ' compact-file-headers' : ''}`}
-        containerRef={setCodeViewElement}
+        containerRef={setCodeViewContainer}
         disableWorkerPool={false}
         editorOptions={codeEditing.editorOptions}
         items={codeEditing.items}

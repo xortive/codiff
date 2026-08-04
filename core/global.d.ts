@@ -42,6 +42,8 @@ import type {
   ShareWalkthroughResult,
   SubmitPullRequestCommentRequest,
   PullRequestExistingReviewComment,
+  RevisionContentBatchRequest,
+  RevisionContentBatchResult,
   SubmitPullRequestReviewRequest,
   SubmitPullRequestReviewResult,
   TerminalHelperStatus,
@@ -79,11 +81,6 @@ declare global {
       findDefinitions: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
       getAgentSkillStatus: () => Promise<AgentSkillStatus>;
       getConfig: () => Promise<CodiffConfig>;
-      getDiffImageContent: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
-      getDiffSectionContent: (request: DiffSectionContentRequest) => Promise<DiffSection>;
-      getDiffSectionsContent: (
-        request: DiffSectionsContentRequest,
-      ) => Promise<DiffSectionsContentResult>;
       getFeatureFlags: () => Promise<CodiffFeatureFlags>;
       getGitIdentity: () => Promise<GitIdentity>;
       getKeyboardLayout: () => Promise<NativeKeyboardLayout | null>;
@@ -145,6 +142,9 @@ declare global {
         scope: string,
         id: string,
       ) => import('./types.ts').ReviewSummaryDraft | null;
+      readRevisionContent: (
+        request: RevisionContentBatchRequest,
+      ) => Promise<RevisionContentBatchResult>;
       reportInitialLoadMilestone: (
         name: 'deferred-review-data-complete' | 'first-usable-review-rendered',
       ) => void;

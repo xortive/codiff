@@ -132,7 +132,6 @@ import type {
   DefinitionCandidate,
   DefinitionSearchRequest,
   DefinitionSearchResult,
-  DiffImageContentRequest,
   DiffImageContentResult,
   DiffSection,
   GitIdentity,
@@ -330,10 +329,10 @@ export type ReviewContentCapabilities = {
   initialScrollTarget?: ReviewScrollTarget | null;
   itemVersionByKey?: Readonly<Record<string, number>>;
   loadingSectionIds?: ReadonlySet<string>;
-  onLoadImageContent?: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => Promise<void> | void;
   onRefreshMarkdown?: (file: ChangedFile, section: DiffSection) => Promise<boolean>;
   onLoadSectionContents?: (file: ChangedFile, section: DiffSection) => Promise<FileDiffLoadedFiles>;
+  resolveImage?: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
   resolveSectionContents?: (
     file: ChangedFile,
     section: DiffSection,
@@ -976,7 +975,6 @@ export function ReviewSurface({
     activeMatch: activeDiffSearchMatch,
     activeMatchIndex: activeDiffSearchMatchIndex,
     closeSearch: closeDiffSearch,
-    fileFilteredFiles,
     filters: diffSearchFilters,
     focusRequest: diffSearchFocusRequest,
     matches: diffSearchMatches,
@@ -1812,7 +1810,6 @@ export function ReviewSurface({
     onCreateComment: createComment,
     onDeleteComment: deleteComment,
     onFindDefinitions: desktop?.onFindDefinitions,
-    onLoadImageContent: content?.onLoadImageContent,
     onLoadSection: content?.onLoadSection,
     onLoadSectionContents: content?.onLoadSectionContents ?? content?.resolveSectionContents,
     onOpenDefinition: desktop?.onOpenDefinition,
@@ -1831,6 +1828,8 @@ export function ReviewSurface({
     onUpdateSourceTitle: sourceNavigation?.onUpdateTitle,
     onUploadSourceDescriptionAsset: sourceNavigation?.onUploadDescriptionAsset,
     renderMarkdownAs: snapshot.preferences.renderMarkdownAs,
+    resolveImage: content?.resolveImage,
+    resolveSectionContents: content?.resolveSectionContents ?? content?.onLoadSectionContents,
     searchQuery: diffSearchQuery,
     showWhitespace: snapshot.preferences.showWhitespace,
     source: snapshot.repository.source,

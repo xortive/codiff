@@ -30,7 +30,7 @@ test('Forge restores built runtime artifacts after copy', async () => {
     await forge.hooks.packageAfterCopy({}, directory);
     for (const path of [
       'core/dist/walkthrough-generation.mjs',
-      'core/lib/narrative-walkthrough-diff.cjs',
+      'core/lib/narrative-walkthrough-diff.js',
       'github/dist/index.mjs',
       'gitlab/dist/index.mjs',
     ]) {
