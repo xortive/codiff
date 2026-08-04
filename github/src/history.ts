@@ -922,6 +922,7 @@ export const readForcePushTimeline = async ({
       };
       updated_at?: unknown;
     }>({
+      accept: 'application/vnd.github.full+json',
       path: `/repos/${owner}/${repo}/pulls/${number}`,
     });
     const parsedHead = gitSha(pr?.head?.sha);

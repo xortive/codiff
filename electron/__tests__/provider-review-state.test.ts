@@ -462,6 +462,9 @@ if (resource.includes('/repository/compare?')) {
     expect(calls).toHaveLength(2);
     const compare = calls.find((args) => args.some((arg) => arg.includes('/repository/compare')));
     expect(compare).toBeDefined();
+    expect(
+      calls.filter((args) => args.every((arg) => !arg.includes('/repository/compare'))),
+    ).toHaveLength(1);
     expect(compare?.join(' ')).toContain(`from=${baseSha}`);
     expect(compare?.join(' ')).not.toContain(startSha);
     expect(calls.flat()).not.toContainEqual(expect.stringMatching(/merge_requests\/7\/diffs/));
