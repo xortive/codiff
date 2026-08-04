@@ -44,6 +44,7 @@ const CODEX_NOT_FOUND_MESSAGE =
  *   onModelFallback?: (fallbackModel: string, originalModel: string) => Promise<void> | void;
  *   onProgress?: (phase: import('../core/types.ts').WalkthroughProgressPhase) => void;
  *   reasoningEffort?: string;
+ *   signal?: AbortSignal;
  *   timeoutMs?: number;
  * }} CodexOptions
  */
@@ -415,6 +416,7 @@ const runCodex = async (
         ];
         const child = commandTransport.spawn(commandTransport.command, codexArgs, {
           env: environment,
+          signal: options.signal,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
         const eventParser = createCodexEventParser(options.onProgress);
@@ -511,6 +513,7 @@ const runCodex = async (
         {
           cwd: repoRoot,
           env: environment,
+          signal: options.signal,
           stdio: ['pipe', 'pipe', 'pipe'],
         },
       );
@@ -828,6 +831,7 @@ module.exports = {
   FALLBACK_OPENAI_MODEL,
   getCodexCommand,
   getCodexInstallPaths,
+  getOpenAIModelFallbacks,
   getOpenAIModelReasoningEffort,
   isCodexNotFoundError,
   normalizeOpenAIModel,

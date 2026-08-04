@@ -112,10 +112,13 @@ const {
   writeWindowState,
 } = require('./window-state.cjs');
 const {
+  NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
   assertWalkthroughHunkIdsResolve,
+  buildNarrativeWalkthroughPrompt,
+  createNarrativeWalkthroughGenerationRequest,
   getNarrativeWalkthroughCacheKey,
+  narrativeWalkthroughResponseSchema,
   normalizeNarrativeWalkthrough,
-  readNarrativeWalkthrough,
   resolveNarrativeWalkthroughModel,
 } = require('./narrative-walkthrough.cjs');
 const {
@@ -129,6 +132,15 @@ const {
   readSharedWalkthrough,
   writeSharedWalkthrough,
 } = require('./review-state.cjs');
+const { runWalkthroughGenerationTasks } = require('./walkthrough-generation-bridge.cjs');
+const {
+  createWalkthroughGenerationCoordinator,
+} = require('./walkthrough-generation-coordinator.cjs');
+const { getWalkthroughGenerationCacheKey } = require('./walkthrough-generation-cache-key.cjs');
+const {
+  invokeWalkthroughModel,
+  parseStructuredModelResponse,
+} = require('./walkthrough-model-invocation.cjs');
 const { readStoredWalkthrough, writeStoredWalkthrough } = require('./walkthrough-store.cjs');
 const { uploadSharedSnapshot } = require('./shared-walkthrough-upload.cjs');
 const {
@@ -188,6 +200,7 @@ const windowHandoffKeys = new Map();
 const windowRepositoryRequests = new Map();
 /** @type {Map<number, number>} */
 const walkthroughProgressGenerations = new Map();
+const walkthroughGenerationCoordinator = createWalkthroughGenerationCoordinator();
 /** @type {Map<number, string>} */
 const planInitialVersions = new Map();
 /** @type {Set<number>} */
@@ -1363,6 +1376,10 @@ const createWindow = (
     completedPlanWindows.delete(webContentsId);
     planInitialVersions.delete(webContentsId);
     readyPlanWindows.delete(webContentsId);
+    walkthroughGenerationCoordinator.clear(
+      webContentsId,
+      new Error('The walkthrough window was closed.'),
+    );
     abortDiffContentRequests(webContentsId);
     windowIdentities.delete(webContentsId);
     windowRevealControllers.delete(webContentsId);
@@ -1378,8 +1395,21 @@ const createWindow = (
       Menu.setApplicationMenu(buildApplicationMenu());
     }
   });
+  window.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+    if (isMainFrame) {
+      abortDiffContentRequests(webContentsId);
+      walkthroughGenerationCoordinator.clear(
+        webContentsId,
+        new Error('The walkthrough renderer was reloaded.'),
+      );
+    }
+  });
   window.webContents.on('render-process-gone', () => {
     definitionSearchCoordinator.cancel(webContentsId);
+    walkthroughGenerationCoordinator.clear(
+      webContentsId,
+      new Error('The walkthrough renderer process exited.'),
+    );
     abortDiffContentRequests(webContentsId);
     writePlanResult(webContentsId, 'canceled');
   });
@@ -1584,6 +1614,11 @@ const focusOrCreateWindow = async (
       if (matchingWindow.isFocused()) {
         refreshActiveAgentMenu();
       }
+      walkthroughGenerationCoordinator.clear(
+        matchingWebContentsId,
+        new Error('The walkthrough window was retargeted.'),
+      );
+      abortDiffContentRequests(matchingWebContentsId);
       matchingWindow.reload();
     } else {
       const current = windowLaunchOptions.get(matchingWebContentsId) ?? launchOptions;
@@ -2083,7 +2118,14 @@ ipcMain.handle('codiff:installTerminalHelper', async (event) => {
   return getTerminalHelperStatus();
 });
 
+ipcMain.handle('codiff:cancelNarrativeWalkthrough', (event) => {
+  const progressGeneration = (walkthroughProgressGenerations.get(event.sender.id) || 0) + 1;
+  walkthroughProgressGenerations.set(event.sender.id, progressGeneration);
+  walkthroughGenerationCoordinator.cancel(event.sender.id, new Error('The review source changed.'));
+});
+
 ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) => {
+  const abortController = walkthroughGenerationCoordinator.begin(event.sender.id);
   const progressGeneration = (walkthroughProgressGenerations.get(event.sender.id) || 0) + 1;
   walkthroughProgressGenerations.set(event.sender.id, progressGeneration);
   const reportProgress = createWalkthroughProgressReporter(
@@ -2092,6 +2134,7 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
   );
 
   try {
+    reportProgress({ phase: 'preparing', summary: 'Loading review state.' });
     const agent = await resolveRequestAgent(event.sender.id);
     const launchOptions = windowLaunchOptions.get(event.sender.id);
     const handoffKeys = windowHandoffKeys.get(event.sender.id);
@@ -2108,7 +2151,10 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
     const state =
       initialWalkthrough?.state ??
-      (await readRepositoryStateWithConfig(repositoryPath, source || launchOptions?.source));
+      (await runWithCommandSignal(abortController.signal, () =>
+        readRepositoryStateWithConfig(repositoryPath, source || launchOptions?.source),
+      ));
+    abortController.signal.throwIfAborted();
     const sessionOptions = await getReviewHandoffOptions(agent, launchOptions, handoffKeys, state);
     if (initialWalkthrough) {
       const sessionContext = await Promise.resolve(readSessionContext(sessionOptions)).catch(
@@ -2125,17 +2171,32 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     }
     const walkthroughFile = sessionOptions?.walkthroughFile;
     if (walkthroughFile) {
+      let contents;
       let input;
       try {
-        input = JSON.parse(readFileSync(walkthroughFile, 'utf8'));
+        contents = readFileSync(walkthroughFile, 'utf8');
       } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         return { reason: `Could not read walkthrough file: ${detail}`, status: 'unavailable' };
       }
       const sessionContext = await Promise.resolve(readSessionContext(sessionOptions)).catch(
         () => null,
       );
+      abortController.signal.throwIfAborted();
       try {
+        input = JSON.parse(contents);
+      } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        return { reason: `Could not read walkthrough file: ${detail}`, status: 'unavailable' };
+      }
+      try {
+        abortController.signal.throwIfAborted();
         assertWalkthroughHunkIdsResolve(input, state.files);
         return {
           status: 'ready',
@@ -2149,6 +2210,9 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
           }),
         };
       } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         // The usual cause of an unanchored working-tree walkthrough is that the
         // changes were committed (or reverted) after it was authored. Surface a
@@ -2169,6 +2233,7 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       sessionOptions?.walkthroughContext,
       await readSessionContext(sessionOptions),
     );
+    abortController.signal.throwIfAborted();
     const agentOptions = getAgentOptions(agent);
     const walkthroughModel = resolveNarrativeWalkthroughModel(
       state,
@@ -2195,14 +2260,25 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
                 : undefined,
             walkthroughPrompt,
           );
-    const cacheKey = getNarrativeWalkthroughCacheKey(
-      state,
-      agent,
-      walkthroughModel,
-      walkthroughContext,
-      walkthroughPrompt,
-      agentOptions.reasoningEffort,
-    );
+    const modelCandidates = agent.getModelCandidates(walkthroughModel);
+    const profile = {
+      agent: agent.id,
+      authoringVersion: NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
+      modelCandidates,
+    };
+    const cacheRequest = {
+      prompt: buildNarrativeWalkthroughPrompt(
+        state,
+        walkthroughContext,
+        agent.label,
+        walkthroughPrompt,
+      ),
+      responseSchema: narrativeWalkthroughResponseSchema,
+    };
+    const cacheKey = getWalkthroughGenerationCacheKey({
+      profile,
+      request: cacheRequest,
+    });
     if (!options?.force) {
       const input = readSharedWalkthrough(
         sharedKey(walkthroughModel, agentOptions.reasoningEffort),
@@ -2224,6 +2300,13 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       }
       const cachedWalkthrough = readStoredWalkthrough(cacheKey);
       if (cachedWalkthrough) {
+        reportProgress({
+          completed: 1,
+          phase: 'combining',
+          summary: 'Loaded the cached walkthrough.',
+          total: 1,
+          units: [{ id: 'narrative', label: 'Walkthrough narrative', status: 'ready' }],
+        });
         return {
           status: 'ready',
           walkthrough: {
@@ -2243,47 +2326,125 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     let generatedModel = walkthroughModel;
     let generatedEffort = agentOptions.reasoningEffort;
     const onModelFallback = agentOptions.onModelFallback;
-    const result = await readNarrativeWalkthrough(
+    const generationRequest = createNarrativeWalkthroughGenerationRequest(
       state,
       agent,
-      {
-        ...agentOptions,
-        model: walkthroughModel,
-        onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
-          generatedEffort = fallbackEffort ?? generatedEffort;
-          generatedModel = fallbackModel;
-          await onModelFallback(fallbackModel, originalModel, fallbackEffort);
-        },
-        onProgress: reportProgress,
-      },
       walkthroughContext,
       walkthroughPrompt,
       options?.previousWalkthrough,
     );
-    if (result.status === 'ready' && result.walkthrough) {
-      const generatedCacheKey = getNarrativeWalkthroughCacheKey(
-        state,
-        agent,
-        generatedModel,
-        walkthroughContext,
-        walkthroughPrompt,
-        generatedEffort,
-      );
+    let notFoundCode;
+    const result = await runWalkthroughGenerationTasks({
+      onProgress: reportProgress,
+      reusableComponents: walkthroughGenerationCoordinator.getReusable(
+        event.sender.id,
+        cacheKey,
+        options?.force,
+      ),
+      signal: abortController.signal,
+      tasks: [
+        {
+          id: 'narrative',
+          identity: cacheKey,
+          label: 'Walkthrough narrative',
+          profile,
+          run: async ({ profile: taskProfile, semanticInput, signal }) => {
+            try {
+              reportProgress('agent-generation');
+              const invocation = await invokeWalkthroughModel({
+                agent,
+                agentOptions: {
+                  ...agentOptions,
+                  onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
+                    generatedEffort = fallbackEffort ?? generatedEffort;
+                    generatedModel = fallbackModel;
+                    await onModelFallback?.(fallbackModel, originalModel, fallbackEffort);
+                  },
+                  onProgress: reportProgress,
+                },
+                outputName: generationRequest.outputName,
+                profile: taskProfile,
+                prompt: semanticInput.prompt,
+                repoRoot: state.root,
+                schema: generationRequest.schema,
+                signal,
+                timeoutMessage: generationRequest.timeoutMessage,
+                timeoutMs: generationRequest.timeoutMs,
+              });
+              reportProgress('response-received');
+              const walkthrough = normalizeNarrativeWalkthrough(
+                parseStructuredModelResponse(invocation.response),
+                state.files,
+                {
+                  agent: agent.id,
+                  branch: state.branch,
+                  generatedAt: invocation.generationMetadata.generatedAt,
+                  root: state.root,
+                  source: state.source,
+                },
+                generationRequest.hunkIdByAlias,
+              );
+              if (walkthroughContext && !walkthrough.context) {
+                walkthrough.context = walkthroughContext;
+              }
+              return { generationMetadata: invocation.generationMetadata, output: walkthrough };
+            } catch (error) {
+              if (agent.isNotFoundError(error)) {
+                notFoundCode = agent.notFoundCode;
+              }
+              throw error;
+            }
+          },
+          semanticInput: { prompt: generationRequest.prompt },
+        },
+      ],
+    });
+    walkthroughGenerationCoordinator.retain(
+      event.sender.id,
+      abortController,
+      cacheKey,
+      result.components,
+    );
+    if (result.status === 'ready') {
+      const walkthrough = result.components.find(
+        (component) => component.identity === cacheKey,
+      )?.output;
+      if (!walkthrough) {
+        throw new Error('Walkthrough generation completed without a validated narrative.');
+      }
+      abortController.signal.throwIfAborted();
       try {
-        const cacheableWalkthrough = { ...result.walkthrough };
+        const cacheableWalkthrough = { ...walkthrough };
         delete cacheableWalkthrough.context;
-        writeStoredWalkthrough(generatedCacheKey, cacheableWalkthrough);
-        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), result.walkthrough);
+        writeStoredWalkthrough(cacheKey, cacheableWalkthrough);
+        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), walkthrough);
       } catch {
         // Caching is optional; a filesystem failure must not hide a generated result.
       }
+      return { status: 'ready', walkthrough };
     }
-    return result;
-  } catch (error) {
     return {
-      reason: error instanceof Error ? error.message : String(error),
+      ...(notFoundCode ? { code: notFoundCode } : {}),
+      reason: result.reason,
       status: 'unavailable',
     };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    reportProgress({
+      completed: 0,
+      phase: 'generating',
+      summary: 'Walkthrough generation failed.',
+      total: 1,
+      units: [
+        { detail: reason, id: 'narrative', label: 'Walkthrough narrative', status: 'failed' },
+      ],
+    });
+    return {
+      reason,
+      status: 'unavailable',
+    };
+  } finally {
+    walkthroughGenerationCoordinator.finish(event.sender.id, abortController);
   }
 });
 
@@ -2429,8 +2590,7 @@ ipcMain.on('codiff:cancelDiffContentRequest', (event, requestId) => {
     return;
   }
   const requests = diffContentRequests.get(event.sender.id);
-  const controller = requests?.get(requestId);
-  controller?.abort(new DOMException('Diff content request canceled.', 'AbortError'));
+  requests?.get(requestId)?.abort(new DOMException('Diff content request canceled.', 'AbortError'));
 });
 
 ipcMain.handle('codiff:getRepositoryHistory', async (event, limit, source) => {

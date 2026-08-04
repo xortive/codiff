@@ -59,6 +59,7 @@ declare global {
       applyUpdate: () => Promise<CodiffUpdateStatus>;
       askReviewAssistant: (request: ReviewAssistantRequest) => Promise<ReviewAssistantResult>;
       cancelDiffContentRequest: (requestId: string) => void;
+      cancelNarrativeWalkthrough: () => Promise<void>;
       changeReviewDraft?: (
         scope: string,
         id: string,

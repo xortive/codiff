@@ -26,6 +26,7 @@ const linuxPackageOptions = {
 };
 const windowsIconPath = './electron/icons/icon.ico';
 const runtimeCopies = [
+  ['core/dist', 'core/dist'],
   ['github/dist', 'github/dist'],
   ['gitlab/dist', 'gitlab/dist'],
 ];
