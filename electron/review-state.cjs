@@ -336,8 +336,15 @@ const readDrafts = (scope) => {
 
 // Reserve the displayed versions as one transaction before contacting GitHub.
 // A killed client releases its reservation automatically after the request window.
-/** @template T @param {string | undefined} scope @param {ReadonlyArray<Pick<SavedDraft,'id' | 'body'>> | undefined} drafts @param {()=>T} publish */
-const publishDrafts = async (scope, drafts, publish) => {
+/**
+ * @template T
+ * @param {string | undefined} scope
+ * @param {ReadonlyArray<Pick<SavedDraft, 'id' | 'body'>> | undefined} drafts
+ * @param {() => T | Promise<T>} publish
+ * @param {(result: T) => ReadonlySet<string>} [selectSubmittedIds]
+ * @returns {Promise<T>}
+ */
+const publishDrafts = async (scope, drafts, publish, selectSubmittedIds) => {
   if (!scope || !drafts?.length) return publish();
   const key = draftCacheKey(scope);
   for (const { id, body } of drafts) {
@@ -361,21 +368,29 @@ const publishDrafts = async (scope, drafts, publish) => {
         );
     }
     db.exec('COMMIT');
-    let sent = false;
+    /** @type {ReadonlySet<string>} */
+    let submittedIds = new Set();
     try {
       const result = await publish();
-      sent = true;
+      submittedIds = selectSubmittedIds
+        ? selectSubmittedIds(result)
+        : new Set(drafts.map(({ id }) => id));
       return result;
     } finally {
       db.exec('BEGIN IMMEDIATE');
-      const finish = db.prepare(
-        sent
-          ? 'DELETE FROM drafts WHERE scope=? AND id=? AND reserved_until=?'
-          : 'UPDATE drafts SET reserved_until=0 WHERE scope=? AND id=? AND reserved_until=?',
+      const remove = db.prepare(
+        'DELETE FROM drafts WHERE scope=? AND id=? AND reserved_until=?',
       );
-      for (const { id } of drafts) finish.run(scope, id, until);
+      const release = db.prepare(
+        'UPDATE drafts SET reserved_until=0 WHERE scope=? AND id=? AND reserved_until=?',
+      );
+      for (const { id } of drafts) {
+        (submittedIds.has(id) ? remove : release).run(scope, id, until);
+      }
       db.exec('COMMIT');
-      if (sent) for (const { id } of drafts) snapshots.get(key)?.delete(id);
+      for (const { id } of drafts) {
+        if (submittedIds.has(id)) snapshots.get(key)?.delete(id);
+      }
     }
   } finally {
     db.close();

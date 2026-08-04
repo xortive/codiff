@@ -95,6 +95,10 @@ import { abbreviateHomePath, sortFiles } from './lib/files.ts';
 import { isNativeInputTarget } from './lib/keyboard.ts';
 import { isGeneratedWalkthroughFile } from './lib/narrative-walkthrough-diff.js';
 import {
+  resolveProviderCommentTarget,
+  resolveShareCommentTarget,
+} from './lib/review-comment-target.ts';
+import {
   buildReviewCommentsMarkdown,
   getPendingPullRequestReviewComments,
   getReviewCommentsFromState,
@@ -148,6 +152,7 @@ import type {
   ShareCommentSubmission,
   SharedWalkthroughSnapshot,
   SubmittedReviewComment,
+  SubmitPullRequestReviewResult,
   WalkthroughCommitMessageResult,
   WalkthroughCommitResult,
   WalkthroughGenerationProgress,
@@ -266,6 +271,7 @@ export type LocalReviewNoteCapabilities = ReviewDraftCapabilities<LocalReviewNot
 export type CommentDestination = 'provider' | 'share';
 export type CommentAnchorPolicy = 'provider-target' | 'share-snapshot';
 export type ProviderReviewOutcome = 'approve' | 'comment' | 'request-changes';
+export type SubmitProviderReviewResult = SubmitPullRequestReviewResult;
 
 export type SubmitProviderReviewRequest = {
   comments: ReadonlyArray<ProviderCommentSubmission>;
@@ -278,7 +284,7 @@ export type SubmitProviderReviewRequest = {
 export type ProviderReviewSessionCapabilities = {
   draftScope?: string;
   drafts: ControlledReviewDrafts<ProviderCommentDraft>;
-  submit: (request: SubmitProviderReviewRequest) => Promise<void>;
+  submit: (request: SubmitProviderReviewRequest) => Promise<SubmitProviderReviewResult>;
 };
 
 type ReviewCommentDraftForDestination<Destination extends CommentDestination> =
@@ -850,7 +856,7 @@ export function ReviewSurface({
     activeReviewCommentDraftRef,
     activeReviewCommentDraftState,
     clearCommentFocus,
-    createComment: createLocalComment,
+    createComment: createDraftComment,
     deleteComment: deleteLocalComment,
     focusComment,
     focusCommentId,
@@ -866,14 +872,56 @@ export function ReviewSurface({
     setComments: setLocalReviewComments,
   });
   const createComment = useCallback(
-    (comment: Omit<ReviewComment, 'body' | 'id'>) => {
-      if (controlledReviewDrafts?.onCreate) {
-        controlledReviewDrafts.onCreate(comment);
+    (comment: ReviewCommentCreation) => {
+      const dispatchCreate = (nextComment: ReviewCommentCreation) => {
+        if (controlledReviewDrafts?.onCreate) {
+          controlledReviewDrafts.onCreate(nextComment);
+          return;
+        }
+        createDraftComment(nextComment);
+      };
+      if (localReviewNotes) {
+        dispatchCreate(comment);
         return;
       }
-      createLocalComment(comment);
+      if (!comments) {
+        return;
+      }
+      const file = snapshot.files.find((candidate) => candidate.path === comment.filePath);
+      const section = file?.sections.find((candidate) => candidate.id === comment.sectionId);
+      if (!file || !section) {
+        return;
+      }
+      const targetInput = {
+        anchor: comment.anchor,
+        file,
+        lineNumber: comment.lineNumber,
+        section,
+        showWhitespace: snapshot.preferences.showWhitespace,
+        side: comment.side,
+        startLineNumber: comment.startLineNumber,
+        startSide: comment.startSide,
+      };
+      const target =
+        comments.destination === 'share'
+          ? resolveShareCommentTarget({ ...targetInput, displayedFiles: snapshot.files })
+          : resolveProviderCommentTarget({ ...targetInput, canonicalFiles: snapshot.files });
+      if (target.status !== 'enabled') {
+        return;
+      }
+      dispatchCreate({
+        ...comment,
+        ...(target.position ? { position: target.position } : {}),
+      });
     },
-    [controlledReviewDrafts, createLocalComment],
+    [
+      comments,
+      controlledReviewDrafts,
+      createDraftComment,
+      localReviewNotes,
+      snapshot.files,
+      snapshot.preferences.showWhitespace,
+    ],
   );
   const updateComment = useCallback(
     (commentId: string, body: string) => {
@@ -1176,7 +1224,8 @@ export function ReviewSurface({
         !comment ||
         !isPersistedDraft ||
         !comment.body.trim() ||
-        comment.remoteSubmit?.status === 'submitting'
+        comment.remoteSubmit?.status === 'submitting' ||
+        comment.remoteSubmit?.status === 'outcome-unknown'
       ) {
         return;
       }
@@ -1317,24 +1366,52 @@ export function ReviewSurface({
         window.alert(message);
         return Promise.reject(new Error(message));
       }
-      const pendingIds = new Set(pendingComments.map((comment) => comment.id));
+      let formattedComments;
+      try {
+        formattedComments = pendingComments.map((comment) => toProviderCommentSubmission(comment));
+      } catch (error) {
+        return Promise.reject(error);
+      }
       setPullRequestReviewSubmitting(event);
-      const formattedComments = pendingComments.map((comment) =>
-        toProviderCommentSubmission(comment),
-      );
-      const submission = reviewSession.submit({
-        comments: formattedComments,
-        drafts: pendingComments.map(({ body: draftBody, id }) => ({ body: draftBody, id })),
-        outcome: toProviderReviewOutcome(event),
-        ...(body?.trim() ? { summary: body } : {}),
-        ...(summaryDraft ? { summaryDraft } : {}),
-      });
-      return submission
-        .then(() => {
-          updateActiveReviewCommentDraft(null);
-          setLocalReviewComments((current) =>
-            current.filter((comment) => !pendingIds.has(comment.id)),
+      return Promise.resolve()
+        .then(() =>
+          reviewSession.submit({
+            comments: formattedComments,
+            drafts: pendingComments.map(({ body: draftBody, id }) => ({ body: draftBody, id })),
+            outcome: toProviderReviewOutcome(event),
+            ...(body?.trim() ? { summary: body } : {}),
+            ...(summaryDraft ? { summaryDraft } : {}),
+          }),
+        )
+        .then((result) => {
+          const submittedDraftIds = new Set(result.submittedDraftIds);
+          const outcomeUnknownDraftIds = new Set(
+            result.status === 'failed' ? (result.outcomeUnknownDraftIds ?? []) : [],
           );
+          if (
+            activeReviewCommentDraftRef.current &&
+            submittedDraftIds.has(activeReviewCommentDraftRef.current.id)
+          ) {
+            updateActiveReviewCommentDraft(null);
+          }
+          setLocalReviewComments((current) =>
+            current
+              .filter((comment) => !submittedDraftIds.has(comment.id))
+              .map((comment) =>
+                outcomeUnknownDraftIds.has(comment.id) && isProviderCommentDraft(comment)
+                  ? {
+                      ...comment,
+                      remoteSubmit: {
+                        error: 'Provider outcome is unknown. Refresh and inspect before retrying.',
+                        status: 'outcome-unknown' as const,
+                      },
+                    }
+                  : comment,
+              ),
+          );
+          if (result.status === 'failed') {
+            throw new Error(result.reason);
+          }
         })
         .catch((error: unknown) => {
           window.alert(error instanceof Error ? error.message : String(error));
@@ -1810,7 +1887,6 @@ export function ReviewSurface({
         reviewedBase={source.baseSha}
         reviewedHead={source.headSha}
         reviewStatus={source.reviewStatus}
-        showCommentReview={source.provider === 'github' || source.host === 'github.com'}
       >
         {sourceMergeStatusBadge}
       </PullRequestReviewButtons>

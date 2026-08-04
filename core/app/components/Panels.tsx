@@ -607,7 +607,7 @@ function PullRequestReviewAction({
   hasPendingComments?: boolean;
   icon: ReactNode;
   label: string;
-  onSubmitReview?: (
+  onSubmitReview: (
     event: PullRequestReviewEvent,
     body?: string,
     summary?: ReviewSummaryDraft,
@@ -848,7 +848,6 @@ export function PullRequestReviewButtons({
   reviewedBase,
   reviewedHead,
   reviewStatus,
-  showCommentReview = false,
 }: {
   children?: ReactNode;
   disabled: boolean;
@@ -864,7 +863,6 @@ export function PullRequestReviewButtons({
   reviewedBase?: string;
   reviewedHead?: string;
   reviewStatus?: PullRequestReviewStatus;
-  showCommentReview?: boolean;
 }) {
   const approveBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'APPROVE');
   const commentBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'COMMENT');
@@ -875,7 +873,7 @@ export function PullRequestReviewButtons({
   const markReadyStatus = reviewStatus?.markReady;
   const markReadyVisible =
     onMarkPullRequestReady && markReadyStatus && markReadyStatus.disabled !== true;
-  const commentVisible = canSubmitReview && showCommentReview && !commentBlocked;
+  const commentVisible = canSubmitReview && !commentBlocked;
   const hasReviewActions =
     commentVisible ||
     (canSubmitReview && (!approveBlocked || !requestChangesBlocked)) ||

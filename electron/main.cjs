@@ -2551,11 +2551,23 @@ ipcMain.handle('codiff:submitPullRequestComment', async (event, request) => {
 
 ipcMain.handle('codiff:submitPullRequestReview', async (event, request) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return publishDrafts(
-    draftScope({ root: repositoryPath, source: request.source }),
-    request.drafts,
-    () => submitPullRequestReview(repositoryPath, request),
-  );
+  try {
+    return await publishDrafts(
+      draftScope({ root: repositoryPath, source: request.source }),
+      request.drafts,
+      () => submitPullRequestReview(repositoryPath, request),
+      (result) =>
+        result.status === 'submitted'
+          ? new Set((request.drafts ?? []).map(({ id }) => id))
+          : new Set(result.submittedDraftIds),
+    );
+  } catch (error) {
+    return {
+      reason: error instanceof Error ? error.message : String(error),
+      status: 'failed',
+      submittedDraftIds: [],
+    };
+  }
 });
 
 ipcMain.handle('codiff:setPullRequestFileViewed', async (event, request) => {
