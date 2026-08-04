@@ -441,8 +441,12 @@ export const createCommitFingerprint = async (
   return {
     additions,
     changedPaths: [
-      ...new Set(artifact.files.flatMap((file) => [file.oldPath, file.path]).filter(Boolean)),
-    ].toSorted() as Array<string>,
+      ...new Set(
+        artifact.files
+          .flatMap((file) => [file.oldPath, file.path])
+          .filter((path): path is string => Boolean(path)),
+      ),
+    ].toSorted((left, right) => left.localeCompare(right)),
     changeTokenSketch: [...new Set(tokens)].toSorted().slice(0, 128),
     commitSha: commit.sha,
     coverage,

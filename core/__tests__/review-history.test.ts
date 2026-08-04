@@ -122,20 +122,21 @@ test('projects version options through branded version and revision identities',
   expect(shaForRevision(version.range.base)).toBe(base.sha);
 });
 
+const activityVersion = (id: string, createdAt: string, latestAt?: string) =>
+  reviewVersionOption({
+    ...(latestAt
+      ? { activity: { latestAt, reasons: [{ kind: 'comment' as const, occurredAt: latestAt }] } }
+      : {}),
+    createdAt,
+    range: after,
+    versionId: reviewVersionId(id),
+  });
+
 test('suggests reviewer activity before falling back to the previous version', () => {
-  const version = (id: string, createdAt: string, latestAt?: string) =>
-    reviewVersionOption({
-      ...(latestAt
-        ? { activity: { latestAt, reasons: [{ kind: 'comment' as const, occurredAt: latestAt }] } }
-        : {}),
-      createdAt,
-      range: after,
-      versionId: reviewVersionId(id),
-    });
   const versions = [
-    version('v1', '2026-01-01T00:00:00.000Z'),
-    version('v2', '2026-01-02T00:00:00.000Z', '2026-01-02T12:00:00.000Z'),
-    version('v3', '2026-01-03T00:00:00.000Z'),
+    activityVersion('v1', '2026-01-01T00:00:00.000Z'),
+    activityVersion('v2', '2026-01-02T00:00:00.000Z', '2026-01-02T12:00:00.000Z'),
+    activityVersion('v3', '2026-01-03T00:00:00.000Z'),
   ];
 
   expect(suggestReviewComparison(versions)).toEqual({

@@ -96,6 +96,57 @@ const changedFile = (offset: number): ChangedFile => ({
   status: 'modified',
 });
 
+const duplicateCommit = (index: number, generation: 'new' | 'old') => ({
+  ...commit(index, generation),
+  message: 'Apply shared change',
+  title: 'Apply shared change',
+});
+const duplicateCommitFingerprint = (sha: string): CommitFingerprint => ({
+  ...fingerprint(sha, 1, 'duplicate'),
+  changedPaths: ['src/shared.ts'],
+  changeTokenSketch: ['shared-token'],
+  subjectKey: 'apply shared change',
+});
+const namedCommit = (index: number, generation: 'new' | 'old', name: string) => ({
+  ...commit(index, generation),
+  message: `Change ${name}`,
+  title: `Change ${name}`,
+});
+const exactNamedFingerprint = (sha: string, name: string): CommitFingerprint => ({
+  ...fingerprint(sha, 1, `patch-${name}`),
+  changedPaths: [`src/${name}.ts`],
+  changeTokenSketch: [name],
+  patchMaterial: `diff --git a/src/${name}.ts b/src/${name}.ts\n+${name}\n`,
+  subjectKey: `change ${name}`,
+});
+const sharedMaterialFingerprint = (
+  sha: string,
+  patch: string,
+  name: string,
+): CommitFingerprint => ({
+  ...fingerprint(sha, 1, `patch-${name}`),
+  changedPaths: ['src/shared.ts'],
+  changeTokenSketch: [name],
+  patchMaterial: `diff --git a/src/shared.ts b/src/shared.ts\n${patch}`,
+  subjectKey: `change ${name}`,
+});
+const repeatedSharedCommit = (index: number, generation: 'new' | 'old') => ({
+  ...commit(index, generation),
+  message: 'Change shared implementation',
+  title: 'Change shared implementation',
+});
+const nearlySameSharedFingerprint = (sha: string, line: string): CommitFingerprint => ({
+  ...fingerprint(sha, 1, `patch-${sha}`),
+  changedPaths: ['src/shared.ts'],
+  changeTokenSketch: ['shared'],
+  patchMaterial: `diff --git a/src/shared.ts b/src/shared.ts\n+${line}\n`,
+  subjectKey: 'change logical unit',
+});
+const completeUnitFingerprint = (sha: string, index: number): CommitFingerprint => ({
+  ...fingerprint(sha, index, `patch-${index}`),
+  patchMaterial: `diff --git a/src/unit-${index}.ts b/src/unit-${index}.ts\n+unit ${index}\n`,
+});
+
 describe('version commit evolution', () => {
   test('stops global assignment before a superseded comparison can produce units', async () => {
     const controller = new AbortController();
@@ -161,24 +212,13 @@ describe('version commit evolution', () => {
   });
 
   test('marks duplicate exact patches ambiguous instead of forcing identity', async () => {
-    const duplicate = (index: number, generation: 'new' | 'old') => ({
-      ...commit(index, generation),
-      message: 'Apply shared change',
-      title: 'Apply shared change',
-    });
-    const oldCommits = [duplicate(1, 'old'), duplicate(2, 'old')];
-    const newCommits = [duplicate(1, 'new'), duplicate(2, 'new')];
-    const duplicateFingerprint = (sha: string): CommitFingerprint => ({
-      ...fingerprint(sha, 1, 'duplicate'),
-      changedPaths: ['src/shared.ts'],
-      changeTokenSketch: ['shared-token'],
-      subjectKey: 'apply shared change',
-    });
+    const oldCommits = [duplicateCommit(1, 'old'), duplicateCommit(2, 'old')];
+    const newCommits = [duplicateCommit(1, 'new'), duplicateCommit(2, 'new')];
     const fingerprints = new Map<string, CommitFingerprint>([
-      ['old-1', duplicateFingerprint('old-1')],
-      ['old-2', duplicateFingerprint('old-2')],
-      ['new-1', duplicateFingerprint('new-1')],
-      ['new-2', duplicateFingerprint('new-2')],
+      ['old-1', duplicateCommitFingerprint('old-1')],
+      ['old-2', duplicateCommitFingerprint('old-2')],
+      ['new-1', duplicateCommitFingerprint('new-1')],
+      ['new-2', duplicateCommitFingerprint('new-2')],
     ]);
     const evolution = await matchVersionCommitStacks({
       fingerprints,
@@ -192,26 +232,14 @@ describe('version commit evolution', () => {
   });
 
   test('pairs reordered crossing commits by global patch cost rather than stack position', async () => {
-    const named = (index: number, generation: 'new' | 'old', name: string) => ({
-      ...commit(index, generation),
-      message: `Change ${name}`,
-      title: `Change ${name}`,
-    });
-    const oldCommits = [named(1, 'old', 'alpha'), named(2, 'old', 'beta')];
-    const newCommits = [named(1, 'new', 'beta'), named(2, 'new', 'alpha')];
-    const exact = (sha: string, name: string): CommitFingerprint => ({
-      ...fingerprint(sha, 1, `patch-${name}`),
-      changedPaths: [`src/${name}.ts`],
-      changeTokenSketch: [name],
-      patchMaterial: `diff --git a/src/${name}.ts b/src/${name}.ts\n+${name}\n`,
-      subjectKey: `change ${name}`,
-    });
+    const oldCommits = [namedCommit(1, 'old', 'alpha'), namedCommit(2, 'old', 'beta')];
+    const newCommits = [namedCommit(1, 'new', 'beta'), namedCommit(2, 'new', 'alpha')];
     const evolution = await matchVersionCommitStacks({
       fingerprints: new Map([
-        ['old-1', exact('old-1', 'alpha')],
-        ['old-2', exact('old-2', 'beta')],
-        ['new-1', exact('new-1', 'beta')],
-        ['new-2', exact('new-2', 'alpha')],
+        ['old-1', exactNamedFingerprint('old-1', 'alpha')],
+        ['old-2', exactNamedFingerprint('old-2', 'beta')],
+        ['new-1', exactNamedFingerprint('new-1', 'beta')],
+        ['new-2', exactNamedFingerprint('new-2', 'alpha')],
       ]),
       from: endpoint('1', 'old-2'),
       newCommits,
@@ -226,26 +254,14 @@ describe('version commit evolution', () => {
   });
 
   test('avoids the greedy-steal counterexample with one global assignment', async () => {
-    const named = (index: number, generation: 'new' | 'old', name: string) => ({
-      ...commit(index, generation),
-      message: `Change ${name}`,
-      title: `Change ${name}`,
-    });
-    const oldCommits = [named(1, 'old', 'first'), named(2, 'old', 'second')];
-    const newCommits = [named(1, 'new', 'second'), named(2, 'new', 'first')];
-    const material = (sha: string, patch: string, name: string): CommitFingerprint => ({
-      ...fingerprint(sha, 1, `patch-${name}`),
-      changedPaths: ['src/shared.ts'],
-      changeTokenSketch: [name],
-      patchMaterial: `diff --git a/src/shared.ts b/src/shared.ts\n${patch}`,
-      subjectKey: `change ${name}`,
-    });
+    const oldCommits = [namedCommit(1, 'old', 'first'), namedCommit(2, 'old', 'second')];
+    const newCommits = [namedCommit(1, 'new', 'second'), namedCommit(2, 'new', 'first')];
     const evolution = await matchVersionCommitStacks({
       fingerprints: new Map([
-        ['old-1', material('old-1', '+alpha\n+first\n', 'first')],
-        ['old-2', material('old-2', '+second\n', 'second')],
-        ['new-1', material('new-1', '+second\n', 'second')],
-        ['new-2', material('new-2', '+alpha\n+first revised\n', 'first')],
+        ['old-1', sharedMaterialFingerprint('old-1', '+alpha\n+first\n', 'first')],
+        ['old-2', sharedMaterialFingerprint('old-2', '+second\n', 'second')],
+        ['new-1', sharedMaterialFingerprint('new-1', '+second\n', 'second')],
+        ['new-2', sharedMaterialFingerprint('new-2', '+alpha\n+first revised\n', 'first')],
       ]),
       from: endpoint('1', 'old-2'),
       newCommits,
@@ -260,26 +276,14 @@ describe('version commit evolution', () => {
   });
 
   test('keeps a near-optimal assignment explicitly ambiguous', async () => {
-    const repeated = (index: number, generation: 'new' | 'old') => ({
-      ...commit(index, generation),
-      message: 'Change shared implementation',
-      title: 'Change shared implementation',
-    });
-    const oldCommits = [repeated(1, 'old'), repeated(2, 'old')];
-    const newCommits = [repeated(1, 'new'), repeated(2, 'new')];
-    const nearlySame = (sha: string, line: string): CommitFingerprint => ({
-      ...fingerprint(sha, 1, `patch-${sha}`),
-      changedPaths: ['src/shared.ts'],
-      changeTokenSketch: ['shared'],
-      patchMaterial: `diff --git a/src/shared.ts b/src/shared.ts\n+${line}\n`,
-      subjectKey: 'change logical unit',
-    });
+    const oldCommits = [repeatedSharedCommit(1, 'old'), repeatedSharedCommit(2, 'old')];
+    const newCommits = [repeatedSharedCommit(1, 'new'), repeatedSharedCommit(2, 'new')];
     const evolution = await matchVersionCommitStacks({
       fingerprints: new Map([
-        ['old-1', nearlySame('old-1', 'shared one')],
-        ['old-2', nearlySame('old-2', 'shared two')],
-        ['new-1', nearlySame('new-1', 'shared three')],
-        ['new-2', nearlySame('new-2', 'shared four')],
+        ['old-1', nearlySameSharedFingerprint('old-1', 'shared one')],
+        ['old-2', nearlySameSharedFingerprint('old-2', 'shared two')],
+        ['new-1', nearlySameSharedFingerprint('new-1', 'shared three')],
+        ['new-2', nearlySameSharedFingerprint('new-2', 'shared four')],
       ]),
       from: endpoint('1', 'old-2'),
       newCommits,
@@ -294,14 +298,10 @@ describe('version commit evolution', () => {
   test('keeps a 40-by-40 global assignment and ambiguity audit below the matcher budget', async () => {
     const oldCommits = Array.from({ length: 40 }, (_, index) => commit(index + 1));
     const newCommits = Array.from({ length: 40 }, (_, index) => commit(index + 1, 'new'));
-    const complete = (sha: string, index: number): CommitFingerprint => ({
-      ...fingerprint(sha, index, `patch-${index}`),
-      patchMaterial: `diff --git a/src/unit-${index}.ts b/src/unit-${index}.ts\n+unit ${index}\n`,
-    });
     const fingerprints = new Map<string, CommitFingerprint>();
     for (let index = 1; index <= 40; index += 1) {
-      fingerprints.set(`old-${index}`, complete(`old-${index}`, index));
-      fingerprints.set(`new-${index}`, complete(`new-${index}`, index));
+      fingerprints.set(`old-${index}`, completeUnitFingerprint(`old-${index}`, index));
+      fingerprints.set(`new-${index}`, completeUnitFingerprint(`new-${index}`, index));
     }
 
     const startedAt = performance.now();

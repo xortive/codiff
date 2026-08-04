@@ -8,7 +8,7 @@ import {
   createFakeGitLabTransport,
 } from '../../test/fake-provider-transports.ts';
 import { createCommitFingerprint } from '../lib/commit-stack-evolution.ts';
-import { type CommitArtifact, type ReviewArtifactProject } from '../lib/review-artifacts.ts';
+import type { CommitArtifact, ReviewArtifactProject } from '../lib/review-artifacts.ts';
 import type { GitSha } from '../types.ts';
 
 const require = createRequire(import.meta.url);

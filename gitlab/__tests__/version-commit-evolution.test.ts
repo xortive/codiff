@@ -75,6 +75,18 @@ const changedFile = (offset: number): ChangedFile => ({
   status: 'modified',
 });
 
+const duplicateCommit = (index: number, generation: 'new' | 'old') => ({
+  ...commit(index, generation),
+  message: 'Apply shared change',
+  title: 'Apply shared change',
+});
+const duplicateCommitFingerprint = (sha: string): CommitFingerprint => ({
+  ...fingerprint(sha, 1, 'duplicate'),
+  changedPaths: ['src/shared.ts'],
+  changeTokenSketch: ['shared-token'],
+  subjectKey: 'apply shared change',
+});
+
 describe('version commit evolution', () => {
   test('returns only revised logical commits 2, 4, and 6 as reviewable after a rebase', async () => {
     const oldCommits = Array.from({ length: 10 }, (_, index) => commit(index + 1));
@@ -117,24 +129,13 @@ describe('version commit evolution', () => {
   });
 
   test('keeps duplicate patch IDs unmatched instead of forcing identity', async () => {
-    const duplicate = (index: number, generation: 'new' | 'old') => ({
-      ...commit(index, generation),
-      message: 'Apply shared change',
-      title: 'Apply shared change',
-    });
-    const duplicateFingerprint = (sha: string): CommitFingerprint => ({
-      ...fingerprint(sha, 1, 'duplicate'),
-      changedPaths: ['src/shared.ts'],
-      changeTokenSketch: ['shared-token'],
-      subjectKey: 'apply shared change',
-    });
-    const oldCommits = [duplicate(1, 'old'), duplicate(2, 'old')];
-    const newCommits = [duplicate(1, 'new'), duplicate(2, 'new')];
+    const oldCommits = [duplicateCommit(1, 'old'), duplicateCommit(2, 'old')];
+    const newCommits = [duplicateCommit(1, 'new'), duplicateCommit(2, 'new')];
     const fingerprints = fingerprintMap([
-      ['old-1', duplicateFingerprint('old-1')],
-      ['old-2', duplicateFingerprint('old-2')],
-      ['new-1', duplicateFingerprint('new-1')],
-      ['new-2', duplicateFingerprint('new-2')],
+      ['old-1', duplicateCommitFingerprint('old-1')],
+      ['old-2', duplicateCommitFingerprint('old-2')],
+      ['new-1', duplicateCommitFingerprint('new-1')],
+      ['new-2', duplicateCommitFingerprint('new-2')],
     ]);
     const evolution = await matchVersionCommitStacks({
       fingerprints,

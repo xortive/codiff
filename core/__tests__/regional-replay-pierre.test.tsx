@@ -39,14 +39,14 @@ test('Pierre mounts paired regional replay cards into real split-column annotati
     const annotationSlots = cards.map((card) => card.closest('[slot]')?.getAttribute('slot'));
 
     expect(cards.map((card) => card.dataset.replayPair)).toEqual([pairId, pairId]);
-    expect(cards.map((card) => card.dataset.replayFragment).toSorted()).toEqual([
-      'additions',
-      'deletions',
-    ]);
-    expect(annotationSlots.toSorted()).toEqual([
-      'annotation-additions-3',
-      'annotation-deletions-3',
-    ]);
+    expect(
+      cards
+        .map((card) => card.dataset.replayFragment)
+        .toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(['additions', 'deletions']);
+    expect(
+      annotationSlots.toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(['annotation-additions-3', 'annotation-deletions-3']);
     const hiddenDuplicate = cards.find((card) => card.dataset.replayFragment === 'additions');
     expect(hiddenDuplicate?.getAttribute('aria-hidden')).toBe('true');
     expect(hiddenDuplicate?.hasAttribute('inert')).toBe(true);
