@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, no-undef */
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { copyFile, mkdir } = require('node:fs/promises');
+const { copyFile, cp, mkdir } = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { productName } = require('./package.json').build;
@@ -25,6 +25,10 @@ const linuxPackageOptions = {
   productName,
 };
 const windowsIconPath = './electron/icons/icon.ico';
+const runtimeCopies = [
+  ['github/dist', 'github/dist'],
+  ['gitlab/dist', 'gitlab/dist'],
+];
 const skipSquirrel = process.env.CODIFF_SKIP_SQUIRREL === '1';
 const osxNotarize =
   process.env.APPLE_ID && process.env.APPLE_PASSWORD && process.env.APPLE_TEAM_ID
@@ -102,6 +106,13 @@ module.exports = {
         const destination = join(buildPath, path);
         await mkdir(dirname(destination), { recursive: true });
         await copyFile(join(__dirname, path), destination);
+      }
+
+      for (const [sourcePath, destinationPath] of runtimeCopies) {
+        const source = join(__dirname, sourcePath);
+        const destination = join(buildPath, destinationPath);
+        await mkdir(dirname(destination), { recursive: true });
+        await cp(source, destination, { recursive: true });
       }
     },
     prePackage: async (forgeConfig, platform) => {
@@ -181,6 +192,8 @@ module.exports = {
       /^\/docs(?:$|\/)/,
       /^\/examples(?:$|\/)/,
       /^\/forge\.config\.cjs$/,
+      /^\/github(?:$|\/)/,
+      /^\/gitlab(?:$|\/)/,
       /^\/index\.html$/,
       /^\/out(?:$|\/)/,
       /^\/pnpm-workspace\.yaml$/,
