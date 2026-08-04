@@ -5,7 +5,7 @@ const { readComparisonState } = require('./comparison.cjs');
 const { readCommitMetadataForCommit } = require('./commit-metadata.cjs');
 const {
   applyGeneratedAttributeStates,
-  readGeneratedAttributeStates,
+  readRevisionGeneratedAttributeStates,
 } = require('../generated-files.cjs');
 const { readWorkingTreeState } = require('./working-tree.cjs');
 const { transferRepositoryWatcherInitialSnapshot } = require('../repository-watcher.cjs');
@@ -345,7 +345,7 @@ const readResolvedComparisonState = (launchPath, comparison) =>
 
 /** @param {ResolvedComparison} comparison */
 const readComparisonGeneratedAttributeStates = (comparison) =>
-  readGeneratedAttributeStates(
+  readRevisionGeneratedAttributeStates(
     comparison.repoRoot,
     comparison.status.map((file) => file.path),
     {

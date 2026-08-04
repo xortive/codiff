@@ -279,7 +279,6 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       } else {
         const optimisticThreadId = `optimistic:${crypto.randomUUID()}`;
         const target = commentTarget(comment);
-        const fileComment = target.anchor === 'file';
         const response = await fate.mutations.shareComment.createThread({
           input: {
             body: comment.body,
@@ -293,7 +292,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
             filePath: comment.filePath,
             id: optimisticThreadId,
             kind: 'walkthrough-diff',
-            lineNumber: fileComment ? null : target.lineNumber,
+            lineNumber: target.anchor === 'file' ? null : target.lineNumber,
             messages: [
               {
                 authorImage: session?.user.image ?? null,
@@ -310,10 +309,10 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
             planId: null,
             positionJson: target.position ? JSON.stringify(target.position) : null,
             resolvedAt: null,
-            sectionId: fileComment ? null : (target.sectionId ?? null),
-            side: fileComment ? null : target.side,
-            startLineNumber: fileComment ? null : (target.startLineNumber ?? null),
-            startSide: fileComment ? null : (target.startSide ?? null),
+            sectionId: target.anchor === 'file' ? null : (target.sectionId ?? null),
+            side: target.anchor === 'file' ? null : target.side,
+            startLineNumber: target.anchor === 'file' ? null : (target.startLineNumber ?? null),
+            startSide: target.anchor === 'file' ? null : (target.startSide ?? null),
             status: 'open',
             updatedAt: now,
             walkthroughId: walkthrough.id,

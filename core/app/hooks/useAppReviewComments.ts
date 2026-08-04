@@ -63,6 +63,7 @@ export function useAppReviewComments({
 
   const createComment = useCallback(
     (comment: ReviewCommentCreation) => {
+      const state = stateRef.current;
       const source = state?.source;
       if (state?.draftScope && !comment.threadId) {
         comment = { ...comment, lineText: getReviewDraftLineText(state, comment) };

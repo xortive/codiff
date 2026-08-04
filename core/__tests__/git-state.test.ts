@@ -12,11 +12,11 @@ import type {
   DiffSection,
   GitSha,
   RepositoryState,
+  ResolvedReviewSource,
   Revision,
   RevisionContentBatchRequest,
   RevisionContentBatchResult,
   ReviewSource,
-  Revision,
 } from '../types.ts';
 import { getGitTestEnvironmentForSubprocess, withGitTestEnvironment } from './helpers/git.ts';
 import { createTemporaryDirectory, createTemporaryEnvironment } from './helpers/resources.ts';
@@ -102,7 +102,7 @@ type GitStateModule = {
   PENDING_REVIEW_COMMENT_ERROR: string;
   readRepositoryState: (
     launchPath: string,
-    source?: ReviewSource,
+    source?: ResolvedReviewSource | ReviewSource,
     options?: { repositoryRoot?: string; showWhitespace?: boolean },
   ) => Promise<RepositoryState>;
   readRevisionContent: (
@@ -197,7 +197,7 @@ const {
   readRepositoryWatcherSnapshot: readRepositoryChangeSignature,
 } = require('../../electron/repository-watcher.cjs') as {
   getRepositoryWatcherInitialSnapshot: (
-    state: object,
+    state: RepositoryState,
   ) => Promise<{ pathSignatures: Record<string, string>; root: string }> | undefined;
   readRepositoryWatcherSnapshot: (repoRoot: string) => Promise<{ root: string; signature: string }>;
 };
@@ -1402,7 +1402,7 @@ test('readWorkingTreeState separates staged and unstaged modifications', async (
   });
 });
 
-test.sequential('readWorkingTreeState resolves one HEAD for every staged section', async () => {
+test('readWorkingTreeState resolves one HEAD for every staged section', async () => {
   await withRepo(async (repo) => {
     await writeRepoFile(repo, 'alpha.txt', 'alpha initial\n');
     await writeRepoFile(repo, 'beta.txt', 'beta initial\n');
@@ -1487,12 +1487,21 @@ test('working tree Markdown defers full revisions until requested, preserving st
       expect(section.patch).toContain('+# ');
     }
 
-    const staged = await readDiffSectionContent(repo, { kind: 'staged', path: 'notes.md' });
-    const unstaged = await readDiffSectionContent(repo, { kind: 'unstaged', path: 'notes.md' });
-    expect(staged.oldFile?.contents).toBe('# Original\n');
-    expect(staged.newFile?.contents).toBe('# Staged\n');
-    expect(unstaged.oldFile?.contents).toBe('# Staged\n');
-    expect(unstaged.newFile?.contents).toBe('# Working tree\n');
+    const [stagedSection, unstagedSection] = state.files[0].sections;
+    expect(stagedSection?.range).toBeDefined();
+    expect(unstagedSection?.range).toBeDefined();
+    expect(
+      await readRevisionText(repo, state.source, 'notes.md', stagedSection!.range!.base!),
+    ).toBe('# Original\n');
+    expect(
+      await readRevisionText(repo, state.source, 'notes.md', stagedSection!.range!.head!),
+    ).toBe('# Staged\n');
+    expect(
+      await readRevisionText(repo, state.source, 'notes.md', unstagedSection!.range!.base!),
+    ).toBe('# Staged\n');
+    expect(
+      await readRevisionText(repo, state.source, 'notes.md', unstagedSection!.range!.head!),
+    ).toBe('# Working tree\n');
   });
 });
 
@@ -2425,17 +2434,16 @@ test('range content stays on the displayed commits until a refresh', () =>
     expect(displayed.files[0].sections[0].loadState).toBe('deferred');
     await commitVersion('three');
 
-    const loadPatch = async (source: ReviewSource) =>
-      (
-        await readDiffSectionContent(repo, {
-          force: true,
-          kind: 'commit',
-          path: 'large.txt',
-          source,
-        })
-      ).patch;
-    expect(await loadPatch(displayed.source)).toContain('-one\n+two');
+    const loadVersions = async (state: RepositoryState) => {
+      const range = state.files[0]?.sections[0]?.range;
+      expect(range).toBeDefined();
+      return [
+        await readRevisionText(repo, state.source, 'large.txt', range!.base!),
+        await readRevisionText(repo, state.source, 'large.txt', range!.head!),
+      ];
+    };
+    expect(await loadVersions(displayed)).toEqual([padding + 'one\n', padding + 'two\n']);
     expect((await readRepositoryState(repo, displayed.source)).source).toEqual(displayed.source);
     const refreshed = await readRepositoryState(repo, getRefreshSource(displayed.source));
-    expect(await loadPatch(refreshed.source)).toContain('-two\n+three');
+    expect(await loadVersions(refreshed)).toEqual([padding + 'two\n', padding + 'three\n']);
   }));

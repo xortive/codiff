@@ -190,7 +190,6 @@ const getWindowIdentity = async (repositoryPath, launchOptions = {}) => {
     : null;
 };
 
-
 /**
  * @param {Pick<import('../core/types.ts').RepositoryState, 'root' | 'source'>} state
  * @returns {WindowIdentity | null}
@@ -223,14 +222,7 @@ const getReviewHandoffKey = (identity, branch) => {
   }
   if (branch === undefined) {
     try {
-      branch = execFileSync(
-        'git',
-        ['-C', identity.repositoryRoot, 'symbolic-ref', '--short', 'HEAD'],
-        {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-        },
-      ).trim();
+      branch = gitSync(identity.repositoryRoot, ['symbolic-ref', '--short', 'HEAD']).trim();
     } catch {
       branch = null;
     }

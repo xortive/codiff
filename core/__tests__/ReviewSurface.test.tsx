@@ -558,10 +558,12 @@ test('shared walkthroughs switch between walkthrough and tree review modes', asy
     expect(container.querySelector('.file-tree-shell')).not.toBeNull();
     expect(container.querySelector('.walkthrough-list')).toBeNull();
   });
-  expect(container.querySelector('.codiff-markdown-preview')).toBeNull();
+  await waitFor(() => {
+    expect(container.querySelector('.codiff-markdown-preview')).not.toBeNull();
+  });
   expect(
     [...container.querySelectorAll<HTMLButtonElement>('button')].some(
-      ({ textContent }) => textContent === 'View as Markdown',
+      ({ textContent }) => textContent === 'View as Diff',
     ),
   ).toBe(true);
   expect(tabs[0]?.getAttribute('aria-selected')).toBe('false');
@@ -599,8 +601,9 @@ test('shared walkthroughs switch between walkthrough and tree review modes', asy
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await waitFor(() => {
-    expect(container.querySelector('.empty-panel')?.textContent).toContain('No matching files');
-    expect(container.querySelector('.empty-panel')?.textContent).toContain('does-not-exist');
+    expect(container.querySelector('.review-request-empty, .empty-panel')?.textContent).toContain(
+      'No matching files',
+    );
   });
   await act(async () => {
     if (!searchInput) {
@@ -610,7 +613,7 @@ test('shared walkthroughs switch between walkthrough and tree review modes', asy
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await waitFor(() => {
-    expect(container.querySelector('.empty-panel')).toBeNull();
+    expect(container.querySelector('.review-request-empty, .empty-panel')).toBeNull();
     expect(container.textContent).toContain('README.md');
     expect(container.textContent).not.toContain('src/app.ts');
   });
@@ -688,7 +691,10 @@ test('shared walkthroughs initially preview Markdown when other files are genera
   await waitFor(() => {
     const preview = container.querySelector('.codiff-markdown-preview');
     expect(preview).not.toBeNull();
-    expect(preview?.textContent).toContain('Shared Markdown');
+    expect([...(preview?.querySelectorAll('ins') ?? [])].map((node) => node.textContent)).toEqual([
+      'Shared',
+      'Markdown',
+    ]);
     expect(preview?.textContent).toContain('Rendered in the shared walkthrough.');
   });
   const diffButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(

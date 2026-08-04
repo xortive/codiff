@@ -33,9 +33,10 @@ const parseGitLabMergeRequestUrl = (value) => {
   return parsed;
 };
 /** @param {string} repoRoot @param {{host?: string}} project @param {ReadonlyArray<string>} args @param {unknown} [input] */
-const glabApi = (repoRoot, project, args, input) =>
-  runGlabApi(repoRoot, project.host || 'gitlab.com', args, input);
-
+const glabApi = (repoRoot, project, args, input) => {
+  const hostname = project.host || 'gitlab.com';
+  return runGlabApi(repoRoot, hostname, ['api', '--hostname', hostname, ...args], input);
+};
 
 /** @param {string} projectPath */
 const encodeProjectPath = (projectPath) => encodeURIComponent(projectPath);

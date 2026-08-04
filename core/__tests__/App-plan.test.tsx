@@ -72,6 +72,7 @@ const repositoryState = {
 const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['codiff'] => ({
   applyUpdate: vi.fn(async () => ({ currentVersion: '0.0.0', phase: 'idle' as const })),
   askReviewAssistant: vi.fn(async () => ({
+    agentId: 'codex' as const,
     reason: 'Unavailable in tests.',
     status: 'unavailable' as const,
   })),
@@ -113,9 +114,16 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   })),
   getPlanReview: vi.fn(async () => null),
   getPreferences: vi.fn(async () => createDefaultConfig().settings),
+  getRepositoryFile: vi.fn(async (path: string) => ({
+    content: '',
+    path,
+    root: '/repo',
+    version: '1',
+  })),
   getRepositoryHistory: vi.fn(async () => ({ entries: [], root: '/repo' })),
   getRepositoryState: vi.fn(async () => repositoryState),
   getReviewComments: vi.fn(async () => ({ generalComments: [], reviewComments: [] })),
+  getReviewProjects: vi.fn(async () => []),
   getTerminalHelperStatus: vi.fn(async () => ({
     command: 'codiff',
     installed: true,
@@ -130,7 +138,9 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
     path: '/usr/local/bin/codiff',
   })),
   isWindowFullScreen: vi.fn(async () => false),
+  listReviewRequests: vi.fn(async () => ({ entries: [] })),
   markPlanReady: vi.fn(async () => {}),
+  markWindowReady: vi.fn(),
   onConfigChanged: vi.fn(() => () => {}),
   onCopyPendingCommentsRequest: vi.fn(() => () => {}),
   onFindInDiffs: vi.fn(() => () => {}),
@@ -163,7 +173,12 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
     status: 'saved' as const,
   })),
   savePlanReview: vi.fn(async (review) => review),
+  saveRepositoryFile: vi.fn(async (request) => ({
+    document: { content: request.content, path: request.path, root: request.root, version: '2' },
+    status: 'saved' as const,
+  })),
   setDiffStyle: vi.fn(async () => {}),
+  setPullRequestFileViewed: vi.fn(async () => {}),
   setShowOutdated: vi.fn(async () => {}),
   setWordWrap: vi.fn(async () => {}),
   sharePlan: vi.fn(async () => ({

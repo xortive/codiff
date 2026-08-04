@@ -1,5 +1,5 @@
 import type { MarkdownAnnotationAnchor } from '@nkzw/mdx-editor';
-import type { ReviewComment } from '../lib/app-types.ts';
+import type { LocalReviewNote } from '../lib/app-types.ts';
 import type { ReviewAuthor } from './review-history.ts';
 import type { DiffRange, ReviewSource, Revision } from './review-identity.ts';
 
@@ -168,7 +168,7 @@ export type ReviewSummaryDraft = {
 };
 
 export type StoredReviewDraft = Pick<
-  ReviewComment,
+  LocalReviewNote,
   | 'id'
   | 'body'
   | 'filePath'

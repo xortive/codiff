@@ -1,5 +1,6 @@
 import { expect, test } from 'vite-plus/test';
 import type {
+  LocalReviewNote,
   ProviderCommentDraft,
   ProviderInlineComment,
   ShareCommentDraft,
@@ -658,15 +659,26 @@ test('round trips provider and share provenance independently', () => {
   });
 });
 
+const createLocalNote = (overrides: Partial<LocalReviewNote> = {}): LocalReviewNote => ({
+  body: 'Local draft.',
+  filePath: 'src/a.ts',
+  id: 'local:1',
+  kind: 'local-note',
+  lineNumber: 5,
+  sectionId: 'src/a.ts:unstaged',
+  side: 'additions',
+  ...overrides,
+});
+
 test('getRefreshedReviewComments keeps locally created comments across a Markdown refresh', () => {
   const state = createPullRequestState();
   state.source = { type: 'working-tree' };
   state.reviewComments = undefined;
-  const localComment = createReviewComment({
+  const localComment = createLocalNote({
     body: 'Local draft.',
     id: 'local:1',
   });
-  const emptyLocalComment = createReviewComment({
+  const emptyLocalComment = createLocalNote({
     body: '',
     id: 'local:2',
     lineNumber: 9,
@@ -680,11 +692,10 @@ test('getRefreshedReviewComments keeps locally created comments across a Markdow
 
 test('getRefreshedReviewComments replaces read-only comments with the refreshed state', () => {
   const state = createPullRequestState();
-  const localComment = createReviewComment({ body: 'Local draft.', id: 'local:1' });
-  const staleComment = createReviewComment({
+  const localComment = createProviderDraft({ body: 'Local draft.', id: 'local:1' });
+  const staleComment = createProviderComment({
     body: 'Stale server comment.',
     id: 'github:1',
-    isReadOnly: true,
   });
 
   const comments = getRefreshedReviewComments(state, [staleComment, localComment]);

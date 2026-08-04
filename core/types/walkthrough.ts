@@ -168,7 +168,8 @@ export type SharedWalkthroughSnapshot = {
   preferences: Pick<
     CodiffPreferences,
     'codeFontFamily' | 'codeFontSize' | 'diffStyle' | 'showWhitespace' | 'theme' | 'wordWrap'
-  >;
+  > &
+    Partial<Pick<CodiffPreferences, 'expandUnchanged' | 'renderMarkdownAs'>>;
   repository: {
     generalComments?: ReadonlyArray<PullRequestGeneralCommentThread>;
     root: string;

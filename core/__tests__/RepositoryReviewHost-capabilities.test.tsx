@@ -414,8 +414,8 @@ test('wires desktop commands, persistence, preferences, loading, and exact provi
       'review',
     );
 
-    await capabilities.preferences?.wordWrap?.onChange(false);
-    await capabilities.preferences?.outdatedVisibility?.onChange(true);
+    capabilities.preferences?.wordWrap?.onChange(false);
+    capabilities.preferences?.outdatedVisibility?.onChange(true);
     expect(api.setWordWrap).toHaveBeenCalledWith(false);
     expect(api.setShowOutdated).toHaveBeenCalledWith(true);
     expect(capabilities.preferences?.wordWrap?.value).toBe(true);

@@ -9,6 +9,7 @@ import { matchesShortcut } from '../../config/keymap.ts';
 import type { CodiffKeymap } from '../../config/types.ts';
 import { isNativeInputTarget } from '../../lib/keyboard.ts';
 import type {
+  ResolvedReviewSource,
   ReviewRequestFilter,
   ReviewRequestSort,
   ReviewRequestSummary,
@@ -103,7 +104,7 @@ export function ReviewRequestSidebar({
   root,
 }: {
   active: boolean;
-  currentSource: ReviewSource;
+  currentSource: ResolvedReviewSource | ReviewSource;
   keymap: CodiffKeymap;
   onSelect: (source: ReviewRequestSummary['source']) => void;
   reviewProjects: ReturnType<typeof useReviewProjects>;

@@ -534,18 +534,19 @@ test('uncovered walkthrough files keep visible non-hunk sections in support fall
   ]);
 });
 
+const createSyntheticHunk = (path: string) =>
+  hunk({
+    added: 0,
+    deleted: 0,
+    display: path,
+    id: `${path}:pull-request:h1`,
+    kind: 'synthetic',
+    path,
+    sectionId: `${path}:pull-request`,
+    status: 'modified',
+  });
+
 test('synthetic walkthrough counts prefer exact content and preserve unknown and exact zero', () => {
-  const synthetic = (path: string) =>
-    hunk({
-      added: 0,
-      deleted: 0,
-      display: path,
-      id: `${path}:pull-request:h1`,
-      kind: 'synthetic',
-      path,
-      sectionId: `${path}:pull-request`,
-      status: 'modified',
-    });
   const files: ReadonlyArray<ChangedFile> = [
     {
       fingerprint: 'exact',
@@ -612,7 +613,7 @@ test('synthetic walkthrough counts prefer exact content and preserve unknown and
 
   expect(
     resolveWalkthroughFileLineItems(
-      files.map((file) => synthetic(file.path)),
+      files.map((file) => createSyntheticHunk(file.path)),
       files,
     ),
   ).toEqual([

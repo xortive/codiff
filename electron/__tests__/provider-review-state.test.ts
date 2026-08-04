@@ -356,11 +356,12 @@ if (resource.includes('/compare/')) {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line) as Array<string>);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     expect(calls.filter((args) => args.some((arg) => arg.includes('/compare/')))).toHaveLength(1);
+    expect(calls.filter((args) => args.includes('graphql'))).toHaveLength(1);
     expect(calls.flat()).not.toContainEqual(expect.stringMatching(/\/pulls\/7\/files/));
     expect(calls.flat()).not.toContainEqual(
-      expect.stringMatching(/comments|contents|graphql|application\/vnd\.github\.v3\.diff/),
+      expect.stringMatching(/comments|contents|reviewThreads|application\/vnd\.github\.v3\.diff/),
     );
   } finally {
     if (previousPath == null) delete process.env.PATH;

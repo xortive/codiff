@@ -68,7 +68,7 @@ test('reads the global git identity outside a repository', async () => {
   });
 });
 
-test.sequential('single-flights concurrent Git identity reads without retaining stale values', async () => {
+test('single-flights concurrent Git identity reads without retaining stale values', async () => {
   await using directory = await createTemporaryDirectory('codiff-git-identity-single-flight-');
   const fakeBin = join(directory.path, 'bin');
   const fakeGit = join(fakeBin, 'git');

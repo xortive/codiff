@@ -620,10 +620,12 @@ test('renders overview threads before Pierre-anchored old, ranged, and file comm
   });
 
   const main = view.container.querySelector('main.review');
-  expect(main?.textContent).toContain('Overview feedback arrives with the inline threads.');
-  expect(main?.textContent).toContain('Old-side feedback stays on the reported deletion.');
-  expect(main?.textContent).toContain('The cross-side range stays intact.');
-  expect(main?.textContent).toContain('The file-level thread stays on this file.');
+  await waitFor(() => {
+    expect(main?.textContent).toContain('Overview feedback arrives with the inline threads.');
+    expect(main?.textContent).toContain('Old-side feedback stays on the reported deletion.');
+    expect(main?.textContent).toContain('The cross-side range stays intact.');
+    expect(main?.textContent).toContain('The file-level thread stays on this file.');
+  });
   expect(main?.textContent?.indexOf('Overview feedback')).toBeLessThan(
     main?.textContent?.indexOf('Old-side feedback') ?? -1,
   );
@@ -688,14 +690,16 @@ test('lists complete threads when revision, file, side, or line coordinates cann
 
   const missing = view.container.querySelector('main.review .missing-review-comments');
   expect(missing?.querySelectorAll('.missing-review-comment-thread')).toHaveLength(4);
-  for (const text of [
-    'Missing immutable revision.',
-    'Missing file.',
-    'Missing side.',
-    'Out-of-range line.',
-  ]) {
-    expect(missing?.textContent).toContain(text);
-  }
+  await waitFor(() => {
+    for (const text of [
+      'Missing immutable revision.',
+      'Missing file.',
+      'Missing side.',
+      'Out-of-range line.',
+    ]) {
+      expect(missing?.textContent).toContain(text);
+    }
+  });
   expect(missing?.textContent).toContain('revision-author');
   expect(missing?.textContent).toContain('Code region unavailable');
 });
@@ -736,7 +740,9 @@ test('preserves missing-region permalink and edit, delete, reply, and resolve ac
   });
 
   const fallback = view.container.querySelector('main.review .missing-review-comments');
-  expect(fallback?.textContent).toContain('Keep every action available in the fallback.');
+  await waitFor(() => {
+    expect(fallback?.textContent).toContain('Keep every action available in the fallback.');
+  });
   expect(fallback?.textContent).toContain('action-author');
   expect(fallback?.querySelector('a[href="https://github.test/action-comment"]')).not.toBeNull();
   expect(findButton(fallback as HTMLElement, 'Edit')).not.toBeUndefined();
@@ -1150,7 +1156,9 @@ test('shows the file filter only in Tree and keeps History unfiltered', async ()
   await act(async () => findButton(view.container, 'Walkthrough')?.click());
   expect(view.container.querySelector('.sidebar-search')).toBeNull();
   await act(async () => findButton(view.container, 'History')?.click());
-  expect(view.container.querySelector('.sidebar-search')).toBeNull();
+  expect(view.container.querySelector<HTMLInputElement>('.sidebar-search')?.placeholder).toBe(
+    'Filter history',
+  );
   const historySubjects = () =>
     Array.from(view.container.querySelectorAll('.history-entry-subject')).map(
       (element) => element.textContent,
@@ -1501,9 +1509,9 @@ test('search filters never load hidden full-file content', async () => {
     await act(async () => filter.click());
   }
   expect(onLoadSection).not.toHaveBeenCalled();
-  expect(view.container.querySelector('.empty-panel')?.textContent).toContain(
-    'No matches in diffs',
-  );
+  expect(
+    view.container.querySelector('.review-request-empty, .empty-panel')?.textContent,
+  ).toContain('No matches in diffs');
 });
 
 test('tracks controlled collapsed and viewed state across same-source rerenders', async () => {

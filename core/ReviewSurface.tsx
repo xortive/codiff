@@ -19,7 +19,9 @@ import {
 } from 'react';
 import { Button } from './app/components/Button.tsx';
 import { CommandBar } from './app/components/CommandBar.tsx';
+import { DiffSummaryFooter } from './app/components/DiffSummaryFooter.tsx';
 import { ReviewFileTree } from './app/components/FileTree.tsx';
+import { HistorySidebar } from './app/components/HistorySidebar.tsx';
 import { KeyboardShortcutsHelp } from './app/components/KeyboardShortcutsHelp.tsx';
 import {
   MergeRequestCommentsView,
@@ -45,8 +47,6 @@ import {
 } from './app/components/ReviewCodeView.tsx';
 import type { ReviewModeItem } from './app/components/ReviewModeControl.tsx';
 import { ReviewTopBar } from './app/components/ReviewTopBar.tsx';
-import { DiffSummaryFooter } from './app/components/DiffSummaryFooter.tsx';
-import { HistorySidebar } from './app/components/HistorySidebar.tsx';
 import {
   CommitView,
   type CommitHandler,
@@ -287,8 +287,8 @@ export type SubmitProviderReviewRequest = {
 };
 
 export type ProviderReviewSessionCapabilities = {
-  draftScope?: string;
   drafts: ControlledReviewDrafts<ProviderCommentDraft>;
+  draftScope?: string;
   submit: (request: SubmitProviderReviewRequest) => Promise<SubmitProviderReviewResult>;
 };
 
@@ -318,8 +318,8 @@ type CommonReviewCommentCapabilities<Destination extends CommentDestination> = {
     ) => Promise<SubmittedReviewComment>;
     onUpdate?: (commentId: string, body: string) => Promise<void>;
   };
+  onSignIn?: () => Promise<void> | void;
 };
-
 export type ShareReviewCommentCapabilities = CommonReviewCommentCapabilities<'share'>;
 
 export type ProviderReviewCommentCapabilities = CommonReviewCommentCapabilities<'provider'> & {
@@ -337,8 +337,8 @@ export type ReviewContentCapabilities = {
   loadingSectionIds?: ReadonlySet<string>;
   onLoadCommentRegion?: (comment: PullRequestExistingReviewComment) => Promise<void> | void;
   onLoadSection?: (file: ChangedFile, section: DiffSection) => Promise<void> | void;
-  onRefreshMarkdown?: (file: ChangedFile, section: DiffSection) => Promise<boolean>;
   onLoadSectionContents?: (file: ChangedFile, section: DiffSection) => Promise<FileDiffLoadedFiles>;
+  onRefreshMarkdown?: (file: ChangedFile, section: DiffSection) => Promise<boolean>;
   resolveImage?: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
   resolveSectionContents?: (
     file: ChangedFile,
@@ -394,16 +394,15 @@ export type ReviewHistory = {
   source: ReviewSource;
 };
 
-
 export type ReviewHistoryModel = {
   branchSource?: Extract<ReviewSource, { type: 'branch-diff' }> | null;
   currentSource: ResolvedReviewSource | ReviewSource;
   entries: ReadonlyArray<HistoryEntry>;
   hasMore: boolean;
+  historySource?: ReviewSource | null;
   loading: boolean;
   onLoadMore: () => void;
   onSelectSource: (source: ReviewSource) => void;
-  historySource?: ReviewSource | null;
   pullRequestSource?: Extract<ReviewSource, { type: 'pull-request' }> | null;
 };
 
@@ -824,6 +823,8 @@ export function ReviewSurface({
     useState<ReadonlyArray<ReviewDraft>>(emptyReviewDrafts);
   const uncontrolledLocalReviewCommentsRef = useRef(uncontrolledLocalReviewComments);
   const providerControlledDrafts = reviewSession?.drafts ?? providerComments?.authoring.drafts;
+  const controlledReviewDrafts =
+    localReviewNotes?.drafts ?? shareComments?.authoring.drafts ?? providerControlledDrafts;
   const localReviewComments: ReadonlyArray<ReviewDraft> =
     localReviewNotes?.drafts?.value ??
     shareComments?.authoring.drafts?.value ??
@@ -1273,6 +1274,7 @@ export function ReviewSurface({
     },
     [
       comments,
+      controlledReviewDrafts,
       deleteLocalComment,
       reviewCommentsRef,
       setSubmittedReviewComments,
@@ -1301,13 +1303,14 @@ export function ReviewSurface({
       ) {
         setLocalReviewComments((current) =>
           current.map((candidate) =>
-            candidate.id === commentId
+            candidate.id === commentId &&
+            (isProviderCommentDraft(candidate) || isShareCommentDraft(candidate))
               ? {
                   ...candidate,
                   remoteSubmit: {
                     error:
                       'This draft belongs to an earlier revision. Open “Drafts from an earlier revision” to copy or discard it before submitting.',
-                    status: 'error',
+                    status: 'error' as const,
                   },
                 }
               : candidate,
@@ -1394,6 +1397,7 @@ export function ReviewSurface({
       reviewCommentsRef,
       setLocalReviewComments,
       setSubmittedReviewComments,
+      snapshot.repository.source,
       updateActiveReviewCommentDraft,
     ],
   );
@@ -1442,7 +1446,14 @@ export function ReviewSurface({
         .then(() =>
           reviewSession.submit({
             comments: formattedComments,
-            drafts: pendingComments.map(({ body: draftBody, id }) => ({ body: draftBody, id })),
+            ...(reviewSession.draftScope
+              ? {
+                  drafts: pendingComments.map(({ body: draftBody, id }) => ({
+                    body: draftBody,
+                    id,
+                  })),
+                }
+              : {}),
             outcome: toProviderReviewOutcome(event),
             ...(body?.trim() ? { summary: body } : {}),
             ...(summaryDraft ? { summaryDraft } : {}),
@@ -2330,6 +2341,7 @@ export function ReviewSurface({
                   <span className="review-top-bar-source">
                     <span className="review-top-bar-source-label">{sourceLabel}</span>
                   </span>
+                )
               ) : null}
             </>
           }
@@ -2520,7 +2532,9 @@ export function ReviewSurface({
           {sidebarMode === 'pull-requests' && desktop?.reviewRequests?.error ? (
             <div className="empty-state">
               <div className="empty-panel squircle" role="alert">
-                <strong>Could not open {getSourceLabel(desktop.reviewRequests.error.source)}</strong>
+                <strong>
+                  Could not open {getSourceLabel(desktop.reviewRequests.error.source)}
+                </strong>
                 <p>
                   {desktop.reviewRequests.error.message.replace(
                     /^Error invoking remote method '[^']+': Error: /,
@@ -2651,7 +2665,8 @@ export function ReviewSurface({
                 (walkthrough?.error?.code && unavailableAgentByCode[walkthrough.error.code]) ? (
                   <AgentUnavailablePanel
                     agentLabel={getAgentLabel(
-                      (walkthrough?.error?.code && unavailableAgentByCode[walkthrough.error.code]) ||
+                      (walkthrough?.error?.code &&
+                        unavailableAgentByCode[walkthrough.error.code]) ||
                         snapshot.walkthrough.agent,
                     )}
                     onRetry={requestWalkthrough}

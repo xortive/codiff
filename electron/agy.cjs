@@ -425,7 +425,11 @@ const runAgy = async (
       await options.onModelFallback?.(model, model, '');
       return response;
     }
-    if (options.signal?.aborted || model === fallbackModel || !(error instanceof AgyModelUnavailableError)) {
+    if (
+      options.signal?.aborted ||
+      model === fallbackModel ||
+      !(error instanceof AgyModelUnavailableError)
+    ) {
       throw error;
     }
 

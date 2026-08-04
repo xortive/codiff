@@ -21,6 +21,7 @@ import type {
   DiffSection,
   GitSha,
   PullRequestCodeQualityFinding,
+  ResolvedReviewSource,
   ReviewSource,
 } from '../types.ts';
 import { createChangedFile, createChangedFileWithPatch } from './helpers/fixtures.ts';
@@ -462,12 +463,15 @@ test('deleted Markdown shows the removed document', async () => {
 test('Markdown line comments remain visible and deep links open their source lines', async () => {
   const file = createLoadedMarkdownFile('# Changed\n', 'markdown-comment');
   const comment = {
+    author: { login: 'reviewer', name: 'Reviewer' },
     body: 'Please keep this heading.',
+    destination: 'provider',
     filePath: file.path,
     id: 'markdown-line-comment',
     isReadOnly: true,
+    kind: 'submitted-comment',
     lineNumber: 1,
-    sectionId: file.sections[0].id,
+    resolvedSectionId: file.sections[0].id,
     side: 'additions',
   } satisfies ReviewComment;
   const props = { comments: [comment], files: [file] };
@@ -1110,6 +1114,7 @@ test('focused walkthrough blocks keep the scroll position when a comment opens d
     body: '',
     filePath: file.path,
     id: 'comment-1',
+    kind: 'local-note',
     lineNumber: 2,
     sectionId: file.sections[0].id,
     side: 'additions',
@@ -2420,6 +2425,7 @@ test('an inline reply keeps its author when the active agent changes', async () 
     codexReply: { agentId: 'codex', body: 'It reuses the parser.', status: 'ready' },
     filePath: file.path,
     id: 'comment-1',
+    kind: 'local-note',
     lineNumber: 1,
     sectionId: 'src/comment.ts:unstaged',
     side: 'additions',
@@ -3594,7 +3600,12 @@ const createComparisonFiles = (headRef: string) =>
   });
 
 const createBranchSource = (headRef: string) =>
-  ({ baseRef: 'base', headRef, ref: 'main', type: 'branch-diff' }) satisfies ReviewSource;
+  ({
+    baseSha: '0'.repeat(40) as GitSha,
+    headSha: headRef.padEnd(40, '0') as GitSha,
+    ref: 'main',
+    type: 'branch-diff',
+  }) satisfies ResolvedReviewSource;
 
 test('a refreshed comparison with a new head keeps the file being read in place', async () => {
   await using view = await renderReact(
@@ -3632,7 +3643,7 @@ test('a refreshed comparison with a new head keeps the file being read in place'
       files={createComparisonFiles('head3')}
       scrollTarget={{ path: 'src/second.ts', request: 1 }}
       selectedPath="src/second.ts"
-      source={{ ref: 'head3', type: 'commit' }}
+      source={{ sha: '3'.repeat(40) as GitSha, type: 'commit' }}
     />,
   );
   expect(codeViewMock.scrollTo).toHaveBeenCalledTimes(2);

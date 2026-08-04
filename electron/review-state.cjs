@@ -378,9 +378,7 @@ const publishDrafts = async (scope, drafts, publish, selectSubmittedIds) => {
       return result;
     } finally {
       db.exec('BEGIN IMMEDIATE');
-      const remove = db.prepare(
-        'DELETE FROM drafts WHERE scope=? AND id=? AND reserved_until=?',
-      );
+      const remove = db.prepare('DELETE FROM drafts WHERE scope=? AND id=? AND reserved_until=?');
       const release = db.prepare(
         'UPDATE drafts SET reserved_until=0 WHERE scope=? AND id=? AND reserved_until=?',
       );

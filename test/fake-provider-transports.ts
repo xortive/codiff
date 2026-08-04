@@ -41,6 +41,19 @@ const withAbort = async <Value>(promise: Promise<Value>, signal?: AbortSignal): 
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
 };
+const resolveRouteValue = async <Value>(
+  routeValue: Value | ((request: FakeTransportRequest) => Promise<Value> | Value),
+  request: FakeTransportRequest,
+  signal?: AbortSignal,
+) =>
+  withAbort(
+    Promise.resolve(
+      typeof routeValue === 'function'
+        ? (routeValue as (request: FakeTransportRequest) => Promise<Value> | Value)(request)
+        : routeValue,
+    ),
+    signal,
+  );
 
 const createFakeTransport = (
   provider: 'GitHub' | 'GitLab',
@@ -67,19 +80,6 @@ const createFakeTransport = (
     });
     return method;
   };
-  const value = async <Value>(
-    routeValue: Value | ((request: FakeTransportRequest) => Promise<Value> | Value),
-    request: FakeTransportRequest,
-    signal?: AbortSignal,
-  ) =>
-    withAbort(
-      Promise.resolve(
-        typeof routeValue === 'function'
-          ? (routeValue as (request: FakeTransportRequest) => Promise<Value> | Value)(request)
-          : routeValue,
-      ),
-      signal,
-    );
 
   return {
     calls,
@@ -90,7 +90,7 @@ const createFakeTransport = (
       if (!route) {
         throw new Error(`No fake ${provider} route for ${method} ${request.path}`);
       }
-      return value(
+      return resolveRouteValue(
         route.response as never,
         { method, path: request.path, query: request.query },
         request.signal,
@@ -103,7 +103,7 @@ const createFakeTransport = (
       if (!route?.bytes) {
         throw new Error(`No fake ${provider} byte route for GET ${request.path}`);
       }
-      const bytes = await value(
+      const bytes = await resolveRouteValue(
         route.bytes,
         { method: 'GET', path: request.path, query: request.query },
         request.signal,
@@ -129,7 +129,7 @@ const createFakeTransport = (
           break;
         }
         record({ ...request, query });
-        const response = await value(
+        const response = await resolveRouteValue(
           route.response as never,
           { method: 'GET', path: request.path, query },
           request.signal,
@@ -149,7 +149,7 @@ const createFakeTransport = (
       if (route?.text == null) {
         throw new Error(`No fake ${provider} text route for GET ${request.path}`);
       }
-      return value(
+      return resolveRouteValue(
         route.text,
         { method: 'GET', path: request.path, query: request.query },
         request.signal,

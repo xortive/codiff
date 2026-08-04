@@ -34,9 +34,9 @@ export function useReviewFileState({
   const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState<Set<string>>(
     () => new Set(initialCollapsed),
   );
-  const [uncontrolledExpandedReviewKeys, setUncontrolledExpandedReviewKeys] = useState<
-    Set<string>
-  >(() => new Set());
+  const [uncontrolledExpandedReviewKeys, setUncontrolledExpandedReviewKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [itemVersionByKey, setItemVersionByKey] = useState<Record<string, number>>({});
   const [selectedPath, setSelectedPath] = useState<string | null>(initialSelectedPath);
   const [uncontrolledViewed, setUncontrolledViewed] =
@@ -134,7 +134,7 @@ export function useReviewFileState({
       });
       bumpItemVersion(reviewKey);
     },
-    [bumpItemVersion, setCollapsed],
+    [bumpItemVersion, setCollapsed, setExpandedReviewKeys],
   );
 
   const toggleViewed = useCallback(
@@ -171,7 +171,7 @@ export function useReviewFileState({
       }
       bumpItemVersion(reviewIdentity.key);
     },
-    [bumpItemVersion, setCollapsed, setViewed],
+    [bumpItemVersion, setCollapsed, setExpandedReviewKeys, setViewed],
   );
 
   return {

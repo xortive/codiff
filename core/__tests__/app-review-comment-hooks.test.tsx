@@ -6,7 +6,7 @@ import { act, useRef } from 'react';
 import { afterEach, expect, test, vi } from 'vite-plus/test';
 import { useAppReviewComments } from '../app/hooks/useAppReviewComments.ts';
 import type { LocalReviewNote } from '../lib/app-types.ts';
-import type { RepositoryState } from '../types.ts';
+import type { RepositoryState, StoredReviewDraft } from '../types.ts';
 import { renderReact, waitFor } from './helpers/react.tsx';
 
 type AppReviewComments = ReturnType<typeof useAppReviewComments>;
@@ -116,21 +116,29 @@ test('app review comments request and store assistant replies', async () => {
 });
 
 test('returning to the desktop picks up terminal edits and deletions without publishing', async () => {
-  const readReviewDrafts = vi.fn(() => [] as Array<ReviewComment>);
+  const readReviewDrafts = vi.fn(() => [] as Array<StoredReviewDraft>);
   const changeReviewDraft = vi.fn();
   window.codiff = { ...originalCodiff, changeReviewDraft, readReviewDrafts };
   await using view = await renderAppReviewComments({ ...workingTreeState, draftScope: 'local' });
-  readReviewDrafts.mockReturnValue([comment]);
+  const stored: StoredReviewDraft = {
+    body: localNote.body,
+    filePath: localNote.filePath,
+    id: localNote.id,
+    lineNumber: localNote.lineNumber,
+    sectionId: localNote.sectionId,
+    side: localNote.side,
+  };
+  readReviewDrafts.mockReturnValue([stored]);
   await act(async () => {
     window.dispatchEvent(new Event('focus'));
   });
-  expect(view.getState().reviewComments).toEqual([comment]);
-  const updated = { ...comment, body: 'From terminal' };
+  expect(view.getState().reviewComments).toEqual([localNote]);
+  const updated = { ...stored, body: 'From terminal' };
   readReviewDrafts.mockReturnValue([updated]);
   await act(async () => {
     window.dispatchEvent(new Event('focus'));
   });
-  expect(view.getState().reviewComments).toEqual([updated]);
+  expect(view.getState().reviewComments).toEqual([{ ...localNote, body: 'From terminal' }]);
   readReviewDrafts.mockReturnValue([]);
   await act(async () => {
     window.dispatchEvent(new Event('focus'));

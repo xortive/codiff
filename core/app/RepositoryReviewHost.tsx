@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CodiffConfig } from '../config/types.ts';
 import { HISTORY_PAGE_SIZE } from '../lib/app-constants.ts';
-import {
-  type RepositoryLoadError,
-  type ReviewComment,
-  type ReviewIdentity,
-  type SourceSession,
+import type {
+  RepositoryLoadError,
+  ReviewComment,
+  ReviewIdentity,
+  SourceSession,
 } from '../lib/app-types.ts';
 import {
   getDiffSectionLineCount,
   getFailedSectionLoadState,
+  isPatchOnlyDiffSection,
   shouldLoadDiffSectionContents,
 } from '../lib/diff.ts';
 import { sortFiles } from '../lib/files.ts';
@@ -94,8 +95,8 @@ import type { WalkthroughFileError } from './components/WalkthroughFileError.tsx
 import { useAppCommands } from './hooks/useAppCommands.ts';
 import { useAppReviewComments } from './hooks/useAppReviewComments.ts';
 import { useAppWalkthrough } from './hooks/useAppWalkthrough.ts';
-import { useDocumentAppearance } from './hooks/useDocumentAppearance.ts';
 import { createCodeEditingStore, useUnsavedCodeEditsGuard } from './hooks/useCodeEditing.ts';
+import { useDocumentAppearance } from './hooks/useDocumentAppearance.ts';
 import { usePullRequestViewedSync } from './hooks/usePullRequestViewedSync.ts';
 import { useReviewProjects } from './hooks/useReviewProjects.ts';
 import { useReviewFileState } from './hooks/useReviewState.ts';
@@ -1152,7 +1153,7 @@ export function RepositoryReviewHost({
     }
 
     for (const section of loadableSections) {
-      loadDiffSection(selectedFile, section, state);
+      void loadDiffSection(selectedFile, section, state);
     }
   }, [loadDiffSection, selectedPath, state]);
 
@@ -1191,9 +1192,7 @@ export function RepositoryReviewHost({
           orderedState.files.some((file) => file.path === selectedPathRef.current)
             ? selectedPathRef.current
             : (orderedState.files[0]?.path ?? null);
-        const nextViewed = usesViewedFileState(orderedState.source)
-          ? readViewed(orderedState.root)
-          : {};
+        const nextViewed = readViewedForState(orderedState);
         const walkthroughNeedsRefresh = haveChangedFiles(currentState.files, orderedState.files);
 
         stateRef.current = orderedState;
@@ -1207,7 +1206,7 @@ export function RepositoryReviewHost({
         setReviewComments((comments) => mergeStateReviewComments(orderedState, comments));
         setViewed(nextViewed);
         setCollapsed(getCollapsedViewedPaths(orderedState.files, nextViewed));
-        setExpandedGenerated(new Set());
+        setExpandedReviewKeys(new Set());
         setLoadError(null);
       })
       .catch((error: unknown) => {
@@ -1217,11 +1216,12 @@ export function RepositoryReviewHost({
         setLoadError(getRepositoryLoadError(error));
       });
   }, [
+    getRepositoryState,
     preferences,
-    setCollapsed,
-    setExpandedGenerated,
-    setItemVersionByKey,
     refreshWalkthroughForState,
+    setCollapsed,
+    setExpandedReviewKeys,
+    setItemVersionByKey,
     setReviewComments,
     setSelectedPath,
     setViewed,
@@ -1552,6 +1552,7 @@ export function RepositoryReviewHost({
   }, [
     bumpItemVersion,
     cancelDiffContentRequests,
+    getRepositoryState,
     historyLimit,
     mainModeRef,
     narrativeWalkthrough,
@@ -1696,6 +1697,7 @@ export function RepositoryReviewHost({
       saveCurrentSourceSession,
       setCollapsed,
       setExpandedReviewKeys,
+      setItemVersionByKey,
       setMainMode,
       setNarrativeWalkthrough,
       setReviewComments,
@@ -1805,7 +1807,7 @@ export function RepositoryReviewHost({
       : walkthroughError
         ? 'failed'
         : 'idle';
-  const walkthroughAgent = config.settings.agentBackend;
+  const walkthroughAgent = launchOptions.agentBackend ?? config.settings.agentBackend;
   const snapshotState =
     reviewCommentRegions?.sourceKey === `${state.root}:${getSourceRevisionKey(state.source)}`
       ? {
@@ -1847,7 +1849,7 @@ export function RepositoryReviewHost({
   const reviewedBase = source.type === 'pull-request' ? source.baseSha : undefined;
   const reviewedHead = source.type === 'pull-request' ? source.headSha : undefined;
   const earlierReviewDrafts = reviewedHead
-    ? getPendingPullRequestReviewComments(reviewComments).filter((comment) =>
+    ? getPendingPullRequestReviewComments(providerDrafts).filter((comment) =>
         isDraftFromEarlierRevision(comment, reviewedHead, reviewedBase),
       )
     : [];
@@ -1877,12 +1879,12 @@ export function RepositoryReviewHost({
               ),
           },
           reviewSession: {
-            draftScope: state.draftScope,
             drafts: {
               ...sharedDraftHandlers,
               onChange: setProviderDrafts,
               value: providerDrafts,
             },
+            draftScope: state.draftScope,
             submit: ({ comments, drafts, outcome, summary, summaryDraft }) =>
               window.codiff.submitPullRequestReview({
                 ...(summary ? { body: summary } : {}),
@@ -1926,8 +1928,8 @@ export function RepositoryReviewHost({
           loadingSectionIds,
           onLoadCommentRegion: loadReviewCommentRegion,
           onLoadSection: loadDiffSection,
-          onRefreshMarkdown: refreshMarkdownFile,
           onLoadSectionContents: resolveSectionContents,
+          onRefreshMarkdown: refreshMarkdownFile,
           resolveImage,
           resolveSectionContents,
         },

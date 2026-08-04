@@ -179,8 +179,7 @@ test('RepositoryReviewHost renders provider reviews through the shared surface',
       Array.from(view.container.querySelectorAll('.history-entry-subject')).map(
         (entry) => entry.textContent,
       ),
-    ).toEqual(['Review the shared host', 'Review commit']);
-    expect(view.container.textContent).not.toContain('Uncommitted changes');
+    ).toEqual(['Uncommitted changes', 'Review the shared host', 'Review commit']);
   } finally {
     await view.cleanup();
   }
@@ -434,18 +433,17 @@ test('reports first usable before initial history and deferred completion after 
     resolvePullRequestUrl: vi.fn(async (value: string) => value),
   } as unknown as Window['codiff'];
 
-  const render = (gitIdentityReady: boolean) => (
+  const view = await renderReact(
     <RepositoryReviewHost
       bootstrap={bootstrapFor(state)}
       config={createDefaultConfig()}
       disableCodeViewWorkerPool
       gitIdentity={null}
-      gitIdentityReady={gitIdentityReady}
+      gitIdentityReady={false}
       initialHistoryLoading
       launchOptions={{ repositoryPathProvided: true, walkthrough: false }}
-    />
+    />,
   );
-  const view = await renderReact(render(false));
   try {
     await waitFor(() =>
       expect(reportInitialLoadMilestone).toHaveBeenCalledWith('first-usable-review-rendered'),
@@ -459,7 +457,17 @@ test('reports first usable before initial history and deferred completion after 
     await act(async () => history.resolve({ entries: [], root: '/repo' }));
     expect(reportInitialLoadMilestone).not.toHaveBeenCalledWith('deferred-review-data-complete');
 
-    await view.rerender(render(true));
+    await view.rerender(
+      <RepositoryReviewHost
+        bootstrap={bootstrapFor(state)}
+        config={createDefaultConfig()}
+        disableCodeViewWorkerPool
+        gitIdentity={null}
+        gitIdentityReady
+        initialHistoryLoading
+        launchOptions={{ repositoryPathProvided: true, walkthrough: false }}
+      />,
+    );
     await waitFor(() =>
       expect(reportInitialLoadMilestone).toHaveBeenCalledWith('deferred-review-data-complete'),
     );

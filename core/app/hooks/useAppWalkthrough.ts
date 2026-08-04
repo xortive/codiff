@@ -297,7 +297,7 @@ export function useAppWalkthrough({
         return;
       }
 
-      loadNarrativeWalkthrough(nextState.source, {
+      void loadNarrativeWalkthrough(nextState.source, {
         force: true,
         previousWalkthrough: previousWalkthrough ?? undefined,
       });
@@ -327,7 +327,7 @@ export function useAppWalkthrough({
         return;
       }
 
-      loadNarrativeWalkthrough(state.source);
+      void loadNarrativeWalkthrough(state.source);
     },
     [
       loadNarrativeWalkthrough,

@@ -510,10 +510,11 @@ export function getReviewDraftLineText(state: RepositoryState, draft: ReviewComm
   if (!file || !section || !draft.lineNumber) {
     return;
   }
+  const { threadId: _threadId, ...rest } = draft;
   const match = findReviewPatchRows(
     file,
     section,
-    { ...draft, body: '', id: '', kind: 'local-note' },
+    { ...rest, body: '', id: '', kind: 'local-note' },
     true,
   );
   const row = match?.rows[match.targetIndex];
@@ -746,7 +747,9 @@ const toReviewDraftFromStored = (
   draft: StoredReviewDraft,
   kind: 'local-note' | 'provider-draft',
 ): LocalReviewNote | ProviderCommentDraft =>
-  kind === 'provider-draft' ? { ...draft, kind: 'provider-draft' } : { ...draft, kind: 'local-note' };
+  kind === 'provider-draft'
+    ? { ...draft, kind: 'provider-draft' }
+    : { ...draft, kind: 'local-note' };
 
 export const getReviewCommentsFromState = (
   state: RepositoryState,
@@ -845,10 +848,7 @@ export const getRefreshedReviewComments = (
         ],
         state.source.type === 'pull-request' ? 'provider-draft' : 'local-note',
       )
-    : mergeReviewComments(
-        getReviewCommentsFromState(state),
-        currentComments.filter(isReviewDraft),
-      );
+    : mergeReviewComments(getReviewCommentsFromState(state), currentComments.filter(isReviewDraft));
 
 export const getVisibleReviewComments = (
   comments: ReadonlyArray<ReviewComment>,

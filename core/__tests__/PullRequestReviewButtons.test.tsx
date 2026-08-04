@@ -236,7 +236,6 @@ test('the review popover picks up a terminal summary and submits the saved versi
         hasPendingComments={false}
         onSubmitReview={onSubmitReview}
         reviewedHead="abc"
-        showCommentReview
       />,
     );
     await act(async () =>

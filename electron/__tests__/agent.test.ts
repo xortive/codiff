@@ -290,8 +290,8 @@ test('constructs normalized fallback chains for every agent backend', () => {
   const codex = getAgent('codex');
   expect(codex.getModelCandidates('gpt-5.6-sol')).toEqual([
     'gpt-5.6-sol',
-    'gpt-5.6-terra',
-    'gpt-5.5',
+    'gpt-6.1-terra',
+    'gpt-6.1-sol',
   ]);
 
   for (const backend of ['claude', 'opencode', 'pi']) {

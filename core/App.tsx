@@ -53,7 +53,6 @@ export default function App({
   const [agentSkillStatus, setAgentSkillStatus] =
     useState<AgentSkillStatus>(defaultAgentSkillStatus);
   const [config, setConfig] = useState<CodiffConfig>(() => initialConfig ?? defaultConfig);
-  const [configLoaded, setConfigLoaded] = useState(initialConfig != null);
   const [features, setFeatures] = useState<CodiffFeatureFlags>(defaultFeatures);
   const [gitIdentity, setGitIdentity] = useState<GitIdentity | null>(null);
   const [gitIdentityReady, setGitIdentityReady] = useState(false);
@@ -85,14 +84,9 @@ export default function App({
           (nextConfig) => {
             if (!canceled) {
               setConfig(nextConfig);
-              setConfigLoaded(true);
             }
           },
-          () => {
-            if (!canceled) {
-              setConfigLoaded(true);
-            }
-          },
+          () => {},
         );
       }
       void window.codiff.getFeatureFlags().then(
@@ -121,9 +115,10 @@ export default function App({
       );
     };
 
-    void (initialLaunchOptions
-      ? Promise.resolve(initialLaunchOptions)
-      : window.codiff.getLaunchOptions()
+    void (
+      initialLaunchOptions
+        ? Promise.resolve(initialLaunchOptions)
+        : window.codiff.getLaunchOptions()
     ).then(
       (options) => {
         if (canceled) {
@@ -179,12 +174,10 @@ export default function App({
                 state.source,
                 bootstrap.forceInitialWalkthrough ? { force: true } : undefined,
               )
-              .catch(
-                (error: unknown): NarrativeWalkthroughResult => ({
-                  reason: error instanceof Error ? error.message : String(error),
-                  status: 'unavailable',
-                }),
-              )
+              .catch((error: unknown): NarrativeWalkthroughResult => ({
+                reason: error instanceof Error ? error.message : String(error),
+                status: 'unavailable',
+              }))
               .then((result) => {
                 if (canceled) {
                   return;
@@ -214,7 +207,6 @@ export default function App({
 
     const unsubscribe = window.codiff.onConfigChanged((nextConfig) => {
       setConfig(nextConfig);
-      setConfigLoaded(true);
     });
     return () => {
       canceled = true;
@@ -261,9 +253,7 @@ export default function App({
       .finally(() => setAgentSkillInstalling(false));
   }, []);
 
-  const markInitialContentReady = useInitialWindowReveal(
-    configLoaded && Boolean(loadError || planLoadError),
-  );
+  const markInitialContentReady = useInitialWindowReveal(Boolean(loadError || planLoadError));
 
   if (!launchOptionsLoaded) {
     return <main className="loading pulse">Loading…</main>;
@@ -280,7 +270,7 @@ export default function App({
         </main>
       );
     }
-    return planDocument && configLoaded ? (
+    return planDocument ? (
       <Suspense fallback={<main className="loading">Loading…</main>}>
         <PlanEditorView
           document={planDocument}
@@ -323,7 +313,7 @@ export default function App({
   const isWalkthroughBootstrap = Boolean(
     launchOptions.walkthrough || launchOptions.walkthroughFile,
   );
-  if (!repositoryBootstrap || !configLoaded) {
+  if (!repositoryBootstrap) {
     return (
       <main className={`loading${isWalkthroughBootstrap ? ' codex' : ' pulse'}`}>
         {isWalkthroughBootstrap ? (

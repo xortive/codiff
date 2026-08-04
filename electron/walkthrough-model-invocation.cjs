@@ -76,7 +76,9 @@ const invokeWalkthroughModel = async (input) => {
         onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
           input.signal?.throwIfAborted();
           generatedModel = input.agent.normalizeModel(fallbackModel);
-          await onModelFallback?.(fallbackModel, originalModel, fallbackEffort);
+          await (fallbackEffort === undefined
+            ? onModelFallback?.(fallbackModel, originalModel)
+            : onModelFallback?.(fallbackModel, originalModel, fallbackEffort));
         },
         signal: input.signal,
         timeoutMs: input.timeoutMs ?? input.agent.defaultTimeoutMs,
