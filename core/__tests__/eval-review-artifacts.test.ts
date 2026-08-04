@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import { expect, test } from 'vite-plus/test';
 import { loadCaseAdapter, readCases } from '../../evals/lib.mjs';
 import {
@@ -12,15 +11,8 @@ import {
   remapWalkthroughHunks,
   resolveScenarioReviewRange,
 } from '../../evals/review-artifacts.mjs';
+import { getSectionWalkthroughHunks } from '../lib/narrative-walkthrough-diff.js';
 import { createChangedFile } from './helpers/fixtures.ts';
-
-const require = createRequire(import.meta.url);
-const { getSectionWalkthroughHunks } = require('../lib/narrative-walkthrough-diff.cjs') as {
-  getSectionWalkthroughHunks: (
-    file: ReturnType<typeof createChangedFile>,
-    section: ReturnType<typeof createChangedFile>['sections'][number],
-  ) => Array<{ id: string }>;
-};
 
 test('builds a portable format-neutral share manifest', () => {
   const file = createChangedFile('src/app.ts');
@@ -175,7 +167,7 @@ test('scrubs Windows drive and UNC repository descendants from share manifests',
   expect(serialized).not.toContain(uncRoot);
   expect(manifest.walkthrough.context).toEqual({
     drive: 'eval:windows/context/src/app.ts',
-    prose: 'Review changes under eval:windows/context\\src and eval:windows/context\\docs.',
+    prose: String.raw`Review changes under eval:windows/context\src and eval:windows/context\docs.`,
     unc: 'eval:windows/context/src/app.ts',
   });
 });
