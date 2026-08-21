@@ -1,5 +1,6 @@
 import { CaretDownIcon as CaretDown } from '@phosphor-icons/react/CaretDown';
 import { useId, useMemo, useState, type ReactNode } from 'react';
+import type { DiffLineCount } from '../../lib/app-types.ts';
 import { getDiffSummary, type DiffFileCategory } from '../../lib/diff-summary.ts';
 import { formatLineCountNumber, getDiffLineCountTitle } from '../../lib/diff.ts';
 import type { ChangedFile } from '../../types.ts';
@@ -24,19 +25,21 @@ export function DiffSummaryFooter({
   children,
   files,
   loading = false,
-  showWhitespace,
+  showWhitespace = true,
+  totalLineCount,
 }: {
   children?: ReactNode;
   files: ReadonlyArray<ChangedFile>;
   loading?: boolean;
-  showWhitespace: boolean;
+  showWhitespace?: boolean;
+  totalLineCount?: DiffLineCount;
 }) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const breakdownId = useId();
-  const summary = useMemo(
-    () => getDiffSummary(loading ? [] : files, showWhitespace),
-    [files, loading, showWhitespace],
-  );
+  const summary = useMemo(() => {
+    const base = getDiffSummary(loading ? [] : files, showWhitespace);
+    return loading || !totalLineCount ? base : { ...base, total: totalLineCount };
+  }, [files, loading, showWhitespace, totalLineCount]);
   const expanded = !collapsed;
   const toggleLabel = collapsed ? 'Expand change breakdown' : 'Collapse change breakdown';
 

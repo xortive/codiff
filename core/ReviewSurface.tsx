@@ -83,6 +83,7 @@ import type { CodiffConfig, CodiffDiffStyle, CodiffKeymap } from './config/types
 import { getAgentLabel, unavailableAgentByCode } from './lib/app-constants.ts';
 import type {
   CodeViewInstance,
+  DiffLineCount,
   LocalReviewNote,
   ProviderCommentDraft,
   RenderedSubmittedReviewComment,
@@ -96,7 +97,7 @@ import type {
 } from './lib/app-types.ts';
 import { getCodeHighlighterOptions, getCodeThemeStyle } from './lib/code-view-options.ts';
 import type { Command } from './lib/command-registry.ts';
-import { isMarkdownFilePath } from './lib/diff.ts';
+import { getUnfilteredTotalDiffLineCount, isMarkdownFilePath } from './lib/diff.ts';
 import { abbreviateHomePath, sortFiles } from './lib/files.ts';
 import { isNativeInputTarget } from './lib/keyboard.ts';
 import { isGeneratedWalkthroughFile } from './lib/narrative-walkthrough-diff.js';
@@ -381,6 +382,7 @@ export type ReviewContentCapabilities = {
     file: ChangedFile,
     section: DiffSection,
   ) => Promise<FileDiffLoadedFiles>;
+  totalLineCount?: DiffLineCount;
 };
 
 export type ReviewDesktopCapabilities = {
@@ -1685,6 +1687,13 @@ export function ReviewSurface({
         ...(focusedReviewCommentPath ? [focusedReviewCommentPath] : []),
       ]),
     [content?.forceExpandedPaths, diffSearchMatchPathSet, focusedReviewCommentPath],
+  );
+  const totalLineCount = useMemo(
+    () =>
+      reviewFiles === snapshot.files && content?.totalLineCount
+        ? content.totalLineCount
+        : getUnfilteredTotalDiffLineCount(reviewFiles),
+    [content?.totalLineCount, reviewFiles, snapshot.files],
   );
   const visibleSelectedPath =
     selectedPath && visibleFiles.some((file) => file.path === selectedPath)
@@ -3856,9 +3865,10 @@ export function ReviewSurface({
               )}
               {sidebarMode !== 'comments' && sidebarMode !== 'history' ? (
                 <DiffSummaryFooter
-                  files={visibleFiles}
+                  files={reviewFiles}
                   loading={desktop?.isSwitchingSource}
-                  showWhitespace={snapshot.preferences.showWhitespace}
+                  showWhitespace
+                  totalLineCount={totalLineCount}
                 >
                   {showDesktopCommitButton && desktop.commit ? (
                     <Button

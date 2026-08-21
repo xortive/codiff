@@ -185,7 +185,7 @@ export function Sidebar({
       <DiffSummaryFooter
         files={mode === 'history' ? commitFiles : files}
         loading={summaryLoading}
-        showWhitespace={showWhitespace}
+        showWhitespace
       >
         {showCommitButton ? (
           <Button

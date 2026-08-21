@@ -534,6 +534,7 @@ export type RepositoryState = {
   commitMetadata?: CommitMetadata;
   /** Signed GitHub attachment URLs for the local description preview only. */
   descriptionAssetUrls?: Readonly<Record<string, string>>;
+  diffStat?: { additions: number; deletions: number; filesChanged: number };
   draftScope?: string;
   files: ReadonlyArray<ChangedFile>;
   generalComments?: ReadonlyArray<PullRequestGeneralCommentThread>;
