@@ -208,6 +208,12 @@ const emptyPaths = new Set<string>();
 const emptyWalkthroughNotes = new Map();
 const reviewSurfacePreferencesKey = 'codiff:web-review-surface-preferences:v1';
 const mobileSidebarMediaQuery = '(max-width: 720px)';
+const agentUnavailableCodes = new Set<NonNullable<WalkthroughError['code']>>([
+  'CODEX_NOT_FOUND',
+  'CLAUDE_NOT_FOUND',
+  'OPENCODE_NOT_FOUND',
+  'PI_NOT_FOUND',
+]);
 const getLocationHashTarget = () => {
   const hash = window.location.hash.slice(1);
   if (!hash) {
@@ -226,12 +232,6 @@ const commentMatchesHashTarget = (
   comment.id === target ||
   comment.threadId === target ||
   comment.url?.slice(comment.url.lastIndexOf('#') + 1) === target;
-const agentUnavailableCodes = new Set<NonNullable<WalkthroughError['code']>>([
-  'CODEX_NOT_FOUND',
-  'CLAUDE_NOT_FOUND',
-  'OPENCODE_NOT_FOUND',
-  'PI_NOT_FOUND',
-]);
 const readSharedSidebarWidth = () =>
   typeof localStorage === 'undefined' ? SIDEBAR_DEFAULT_WIDTH : readSidebarWidth();
 
@@ -494,6 +494,7 @@ export type ReviewSourceNavigation = {
 };
 
 export type ReviewWalkthroughCapabilities = {
+  autoGenerateOnOpen?: boolean;
   commit?: CommitHandler;
   commitOutput?: CommitOutputSubscriber;
   error?: Pick<WalkthroughError, 'code' | 'reason'> | null;
@@ -1173,6 +1174,9 @@ export function ReviewSurface({
     };
   }, [snapshot.reviewScope]);
   const versionWalkthrough = snapshot.reviewScope?.kind === 'version-comparison';
+  const structuredComparisonWalkthrough =
+    snapshot.reviewScope?.kind === 'merge-request' ||
+    snapshot.reviewScope?.kind === 'version-comparison';
   const walkthroughReviewStructure: WalkthroughReviewStructure = versionWalkthrough
     ? selectedVersionWalkthroughStructure
     : selectedTargetWalkthroughStructure;
@@ -1627,7 +1631,6 @@ export function ReviewSurface({
   const [pullRequestReadySubmitting, setPullRequestReadySubmitting] = useState(false);
   const [pullRequestMergeSubmitting, setPullRequestMergeSubmitting] = useState(false);
   const [walkthroughRequestPending, setWalkthroughRequestPending] = useState(false);
-  const walkthroughRequestPendingRef = useRef(false);
   const walkthroughGenerationOptionsRef = useRef<{
     force?: boolean;
     regenerateUnitId?: EvolutionUnitId;
@@ -1693,7 +1696,7 @@ export function ReviewSurface({
       reviewFiles === snapshot.files && content?.totalLineCount
         ? content.totalLineCount
         : getUnfilteredTotalDiffLineCount(reviewFiles),
-    [content?.totalLineCount, reviewFiles, snapshot.files],
+    [content, reviewFiles, snapshot.files],
   );
   const visibleSelectedPath =
     selectedPath && visibleFiles.some((file) => file.path === selectedPath)
@@ -2238,7 +2241,6 @@ export function ReviewSurface({
         if (cancelled) {
           return;
         }
-        walkthroughRequestPendingRef.current = false;
         setWalkthroughRequestPending(false);
       });
     return () => {
@@ -2252,16 +2254,11 @@ export function ReviewSurface({
       regenerateUnitId?: EvolutionUnitId;
       reviewStructure?: WalkthroughReviewStructure;
     }) => {
-      if (
-        !walkthrough?.onGenerate ||
-        walkthrough.status === 'generating' ||
-        walkthroughRequestPendingRef.current
-      ) {
+      if (!walkthrough?.onGenerate) {
         return;
       }
 
       walkthroughGenerationOptionsRef.current = options ?? null;
-      walkthroughRequestPendingRef.current = true;
       setWalkthroughRequestPending(true);
       setWalkthroughRequestId((current) => current + 1);
     },
@@ -2271,13 +2268,22 @@ export function ReviewSurface({
     if (
       sidebarMode === 'walkthrough' &&
       walkthrough?.status === 'idle' &&
-      walkthrough.generationReady !== false
+      !walkthroughRequestPending &&
+      walkthrough.generationReady !== false &&
+      (!structuredComparisonWalkthrough || walkthrough.autoGenerateOnOpen === true)
     ) {
-      startWalkthroughGeneration({ reviewStructure: walkthroughReviewStructure });
+      const timeout = window.setTimeout(
+        () => startWalkthroughGeneration({ reviewStructure: walkthroughReviewStructure }),
+        0,
+      );
+      return () => window.clearTimeout(timeout);
     }
   }, [
     sidebarMode,
     startWalkthroughGeneration,
+    structuredComparisonWalkthrough,
+    walkthroughRequestPending,
+    walkthrough?.autoGenerateOnOpen,
     walkthrough?.generationReady,
     walkthrough?.status,
     walkthroughReviewStructure,
@@ -2612,12 +2618,14 @@ export function ReviewSurface({
     },
     [sourceDescriptionModel],
   );
+  const isHistoricalRangeView =
+    versionCompareActive || (sidebarMode === 'tree' && selectedTreeCommitRange != null);
   const commonReviewProps = {
     activeSearchMatch: activeDiffSearchMatch,
     agentId: sharedWalkthrough.agent,
     agentLabel: getAgentLabel(sharedWalkthrough.agent),
     assessmentComponents,
-    codeEditingStore: desktop?.codeEditingStore,
+    codeEditingStore: isHistoricalRangeView ? undefined : desktop?.codeEditingStore,
     codeQualityFindings: snapshot.codeQualityFindings,
     collapsed,
     comments: renderableReviewComments,
@@ -2633,7 +2641,7 @@ export function ReviewSurface({
     highlighterOptions: getCodeHighlighterOptions(desktop?.codeTheme),
     hunkNavigation,
     initialMarkdownPreviewSectionIds,
-    isReadOnly: !canComment,
+    isReadOnly: !canComment || isHistoricalRangeView,
     itemVersionByKey,
     keymap,
     liveReviewState,
@@ -2658,11 +2666,15 @@ export function ReviewSurface({
     onSourceDescriptionCollapsedChange: changeSourceDescriptionCollapsed,
     onSubmitComment: submitComment,
     onToggleCollapsed: toggleCollapsed,
-    onToggleViewed: desktop?.onToggleViewed ?? toggleViewed,
+    onToggleViewed: isHistoricalRangeView ? noop : (desktop?.onToggleViewed ?? toggleViewed),
     onUpdateComment: updateComment,
-    onUpdateSourceDescription: sourceNavigation?.onUpdateDescription,
-    onUpdateSourceTitle: sourceNavigation?.onUpdateTitle,
-    onUploadSourceDescriptionAsset: sourceNavigation?.onUploadDescriptionAsset,
+    onUpdateSourceDescription: isHistoricalRangeView
+      ? undefined
+      : sourceNavigation?.onUpdateDescription,
+    onUpdateSourceTitle: isHistoricalRangeView ? undefined : sourceNavigation?.onUpdateTitle,
+    onUploadSourceDescriptionAsset: isHistoricalRangeView
+      ? undefined
+      : sourceNavigation?.onUploadDescriptionAsset,
     renderMarkdownAs: snapshot.preferences.renderMarkdownAs,
     resolveImage: content?.resolveImage,
     resolveSectionContents: content?.resolveSectionContents ?? content?.onLoadSectionContents,
@@ -2671,7 +2683,7 @@ export function ReviewSurface({
     source: snapshot.repository.source,
     sourceDescriptionAssetUrls: desktop?.descriptionAssetUrls,
     sourceDescriptionCollapsed,
-    supportsReviewCommentActions: submitReviewComment != null,
+    supportsReviewCommentActions: !isHistoricalRangeView && submitReviewComment != null,
     targetVersionId: versionCompareActive ? versionCompare?.to.versionId : undefined,
     theme: snapshot.preferences.theme,
     viewed,
@@ -2693,6 +2705,7 @@ export function ReviewSurface({
       <PullRequestMergeStatusBadge mergeState={sourceMergeState} />
     ) : null;
   const sourceDescriptionActions =
+    !isHistoricalRangeView &&
     (reviewSession ||
       sourceNavigation?.onClosePullRequest ||
       sourceNavigation?.onMarkPullRequestReady) &&
@@ -2728,6 +2741,7 @@ export function ReviewSurface({
       </div>
     ) : undefined;
   const sourceDescriptionFooterMain =
+    !isHistoricalRangeView &&
     (sourceNavigation?.onMergePullRequest || sourceNavigation?.onCancelAutoMerge) &&
     sourceMergeState &&
     !isTerminalMergeState ? (
@@ -2879,7 +2893,7 @@ export function ReviewSurface({
   ) => {
     return (
       <WalkthroughDiffSurface
-        allowViewedToggle
+        allowViewedToggle={!isHistoricalRangeView}
         blocks={blocks}
         forceExpandedPaths={forceExpandedPaths}
         onActiveBlockChange={onActiveBlockChange}
@@ -3051,7 +3065,7 @@ export function ReviewSurface({
     <>
       {renderTargetComparisonEndpoints()}
       <span className="comparison-range-pill">
-        {selectedTreeCommitRange
+        {sidebarMode === 'tree' && selectedTreeCommitRange
           ? `${selectedTreeCommitRange.fromSha.slice(0, 7)} → ${selectedTreeCommitRange.toSha.slice(0, 7)}`
           : 'All commit changes'}
       </span>
@@ -3082,6 +3096,8 @@ export function ReviewSurface({
   }, [walkthroughStatus]);
   const walkthroughReady = !walkthrough || walkthroughStatus === 'ready';
   const walkthroughFailed = walkthroughStatus === 'failed';
+  const walkthroughAwaitingStructure =
+    structuredComparisonWalkthrough && walkthroughStatus === 'idle';
   const walkthroughGenerationProgress = walkthrough?.generationProgress ?? null;
   const failedGenerationUnits =
     walkthroughGenerationProgress?.units?.filter((unit) => unit.status === 'failed') ?? [];
@@ -3091,14 +3107,18 @@ export function ReviewSurface({
     agentUnavailableCodes.has(walkthrough.error.code);
   const walkthroughStatusTitle = walkthroughFailed
     ? 'Walkthrough unavailable'
-    : 'Generating walkthrough…';
+    : walkthroughAwaitingStructure
+      ? 'Choose a walkthrough type'
+      : 'Generating walkthrough…';
   const walkthroughStatusDescription = walkthroughFailed
     ? agentUnavailable
       ? (walkthrough?.error?.reason ?? 'Install the configured agent and try again.')
       : (walkthroughGenerationProgress?.summary ??
         walkthrough?.error?.reason ??
         'Fix the generation issue, then try again.')
-    : (walkthroughGenerationProgress?.summary ?? null);
+    : walkthroughAwaitingStructure
+      ? 'Select a walkthrough type. Codiff loads its cache when available and generates it otherwise.'
+      : (walkthroughGenerationProgress?.summary ?? null);
   const shellTheme =
     snapshot.preferences.theme === 'system' ? undefined : snapshot.preferences.theme;
   const requestWalkthrough = (options?: {
@@ -3108,58 +3128,70 @@ export function ReviewSurface({
   }) => {
     startWalkthroughGeneration(options);
   };
-  const alternateReviewStructure: WalkthroughReviewStructure = versionWalkthrough
-    ? walkthroughReviewStructure === 'commit-evolution'
-      ? 'complete-comparison'
-      : 'commit-evolution'
-    : walkthroughReviewStructure === 'commit-by-commit'
-      ? 'net-change'
-      : 'commit-by-commit';
   const walkthroughGenerationReady = walkthrough?.generationReady !== false;
-  const walkthroughStructureControls = walkthrough?.onGenerate ? (
-    <div className="history-section walkthrough-structure-controls">
-      <span>
-        {walkthroughReviewStructure === 'commit-by-commit'
-          ? 'Structured by commits'
-          : walkthroughReviewStructure === 'net-change'
-            ? 'Net-change walkthrough'
-            : walkthroughReviewStructure === 'commit-evolution'
-              ? 'Commit Evolution'
-              : 'Complete Comparison'}
-      </span>
-      <button
-        disabled={
-          !walkthroughGenerationReady ||
-          walkthroughStatus === 'generating' ||
-          walkthroughRequestPending
-        }
-        onClick={() => {
-          if (
-            alternateReviewStructure === 'commit-evolution' ||
-            alternateReviewStructure === 'complete-comparison'
-          ) {
-            setSelectedVersionWalkthroughStructure(alternateReviewStructure);
-          } else {
-            setSelectedTargetWalkthroughStructure(alternateReviewStructure);
-          }
-          requestWalkthrough({
-            force: true,
-            reviewStructure: alternateReviewStructure,
-          });
-        }}
-        type="button"
-      >
-        {alternateReviewStructure === 'commit-by-commit'
-          ? 'Use commit-by-commit'
-          : alternateReviewStructure === 'net-change'
-            ? 'Use net change'
-            : alternateReviewStructure === 'commit-evolution'
-              ? 'Use Commit Evolution'
-              : 'Use Complete Comparison'}
-      </button>
-      {!walkthroughGenerationReady ? <small>Loading commit structure…</small> : null}
-    </div>
-  ) : null;
+  const loadedWalkthroughStructure: WalkthroughReviewStructure | null =
+    walkthroughStatus === 'ready' &&
+    (sharedWalkthrough.structure === 'commit-by-commit' ||
+      sharedWalkthrough.structure === 'net-change' ||
+      sharedWalkthrough.structure === 'commit-evolution' ||
+      sharedWalkthrough.structure === 'complete-comparison')
+      ? sharedWalkthrough.structure
+      : null;
+  const selectedWalkthroughLoaded = loadedWalkthroughStructure === walkthroughReviewStructure;
+  const requestWalkthroughStructure = (reviewStructure: WalkthroughReviewStructure) =>
+    requestWalkthrough({
+      ...(loadedWalkthroughStructure === reviewStructure ? { force: true } : {}),
+      reviewStructure,
+    });
+  const walkthroughStructureControls =
+    walkthrough?.onGenerate && structuredComparisonWalkthrough ? (
+      <div className="history-section walkthrough-structure-controls">
+        <select
+          aria-label="Walkthrough type"
+          onChange={(event) => {
+            const structure = event.currentTarget.value as WalkthroughReviewStructure;
+            if (structure === 'commit-evolution' || structure === 'complete-comparison') {
+              setSelectedVersionWalkthroughStructure(structure);
+            } else {
+              setSelectedTargetWalkthroughStructure(structure);
+            }
+          }}
+          value={walkthroughReviewStructure}
+        >
+          {versionWalkthrough ? (
+            <>
+              <option value="commit-evolution">Commit Evolution</option>
+              <option value="complete-comparison">Complete Comparison</option>
+            </>
+          ) : (
+            <>
+              <option value="commit-by-commit">Commit by commit</option>
+              <option value="net-change">Net change</option>
+            </>
+          )}
+        </select>
+        <div className="walkthrough-structure-actions">
+          <button
+            disabled={!walkthroughGenerationReady}
+            onClick={() => requestWalkthroughStructure(walkthroughReviewStructure)}
+            title={
+              selectedWalkthroughLoaded
+                ? 'Ignore the cache and regenerate the selected walkthrough'
+                : 'Load the selected walkthrough from cache, or generate it if no cache exists'
+            }
+            type="button"
+          >
+            {selectedWalkthroughLoaded ? 'Regenerate' : 'Load walkthrough'}
+          </button>
+        </div>
+        {!walkthroughGenerationReady ? <small>Loading commit structure…</small> : null}
+        {walkthrough.error ? (
+          <small className="walkthrough-structure-error" role="alert">
+            The requested walkthrough could not be loaded: {walkthrough.error.reason}
+          </small>
+        ) : null}
+      </div>
+    ) : null;
   const reviewModes = [
     {
       icon: <Path aria-hidden size={14} weight="bold" />,
@@ -3376,403 +3408,379 @@ export function ReviewSurface({
                   onSelectSource={history.onSelectSource}
                   searchQuery={historySearchQuery}
                 />
-              ) : sidebarMode === 'tree' ? (
-                <>
-                  {(versionComparison || commitScope) &&
-                  snapshot.repository.source.type === 'pull-request' ? (
-                    <section
-                      className={`history-section version-comparison-section${
-                        versionSectionExpanded ? '' : ' collapsed'
-                      }`}
+              ) : null}
+              {((sidebarMode === 'tree' && (versionComparison || commitScope)) ||
+                (sidebarMode === 'walkthrough' && versionComparison)) &&
+              snapshot.repository.source.type === 'pull-request' ? (
+                <section
+                  className={`history-section version-comparison-section${
+                    versionSectionExpanded ? '' : ' collapsed'
+                  }`}
+                >
+                  <div className="version-comparison-header">
+                    <button
+                      aria-controls="version-comparison-body"
+                      aria-expanded={versionSectionExpanded}
+                      className="version-comparison-toggle"
+                      onClick={() => setVersionSectionExpanded((expanded) => !expanded)}
+                      type="button"
                     >
-                      <div className="version-comparison-header">
+                      <span aria-hidden className="version-comparison-toggle-caret">
+                        {versionSectionExpanded ? '▾' : '▸'}
+                      </span>
+                      <span className="version-comparison-toggle-copy">
+                        <strong>Compare</strong>
+                        <span className="version-comparison-summary">{diffScopeSummary}</span>
+                      </span>
+                    </button>
+                    {versionComparison ? (
+                      <div
+                        aria-label="Comparison mode"
+                        className="diff-scope-control"
+                        role="radiogroup"
+                      >
                         <button
-                          aria-controls="version-comparison-body"
-                          aria-expanded={versionSectionExpanded}
-                          className="version-comparison-toggle"
-                          onClick={() => setVersionSectionExpanded((expanded) => !expanded)}
+                          aria-checked={!versionCompareActive}
+                          aria-label="Merge request: compare the merge request head with its merge base"
+                          className={!versionCompareActive ? 'selected' : ''}
+                          onClick={() => versionComparison.onExit?.()}
+                          role="radio"
                           type="button"
                         >
-                          <span aria-hidden className="version-comparison-toggle-caret">
-                            {versionSectionExpanded ? '▾' : '▸'}
-                          </span>
-                          <span className="version-comparison-toggle-copy">
-                            <strong>Compare</strong>
-                            <span className="version-comparison-summary">{diffScopeSummary}</span>
-                          </span>
+                          Merge request
                         </button>
-                        {versionComparison ? (
-                          <div
-                            aria-label="Comparison mode"
-                            className="diff-scope-control"
-                            role="radiogroup"
-                          >
-                            <button
-                              aria-checked={!versionCompareActive}
-                              aria-label="Merge request: compare the merge request head with its merge base"
-                              className={!versionCompareActive ? 'selected' : ''}
-                              onClick={() => versionComparison.onExit?.()}
-                              role="radio"
-                              type="button"
-                            >
-                              Merge request
-                            </button>
-                            <button
-                              aria-checked={versionCompareActive}
-                              className={versionCompareActive ? 'selected' : ''}
-                              disabled={!versionComparison.onOpen}
-                              onClick={selectVersionComparisonScope}
-                              role="radio"
-                              type="button"
-                            >
-                              Versions
-                            </button>
-                          </div>
-                        ) : null}
+                        <button
+                          aria-checked={versionCompareActive}
+                          className={versionCompareActive ? 'selected' : ''}
+                          disabled={!versionComparison.onOpen}
+                          onClick={selectVersionComparisonScope}
+                          role="radio"
+                          type="button"
+                        >
+                          Versions
+                        </button>
                       </div>
-                      {versionSectionExpanded && !versionCompareActive ? (
-                        <div className="version-comparison-body" id="version-comparison-body">
-                          {commits.length > 0 ? (
-                            <CommitScopePanel
-                              commits={commits}
-                              onClear={clearTreeCommitRange}
-                              onSelectCommitRange={selectTreeCommitRange}
-                              selectedCommitRange={selectedTreeCommitRange}
-                            />
-                          ) : null}
+                    ) : null}
+                  </div>
+                  {versionSectionExpanded && !versionCompareActive ? (
+                    <div className="version-comparison-body" id="version-comparison-body">
+                      {sidebarMode === 'tree' && commits.length > 0 ? (
+                        <CommitScopePanel
+                          commits={commits}
+                          onClear={clearTreeCommitRange}
+                          onSelectCommitRange={selectTreeCommitRange}
+                          selectedCommitRange={selectedTreeCommitRange}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {versionSectionExpanded && versionCompareActive ? (
+                    <div className="version-comparison-body" id="version-comparison-body">
+                      {versionHistoryLoading ? (
+                        <div aria-live="polite" className="version-comparison-status" role="status">
+                          <span aria-hidden className="version-comparison-spinner" />
+                          Loading version history…
+                        </div>
+                      ) : versions.length >= 2 &&
+                        pickerFromVersionId &&
+                        pickerToVersionId &&
+                        onVersionCompareRangeChange ? (
+                        <div className="version-picker-pair">
+                          <VersionPicker
+                            endpoint="from"
+                            label="From"
+                            onChange={(fromVersionId) =>
+                              selectVersionPair(fromVersionId, pickerToVersionId)
+                            }
+                            otherId={versionCompareToVersionId}
+                            value={pickerFromVersionId}
+                            versions={versions}
+                          />
+                          <VersionPicker
+                            endpoint="to"
+                            label="To"
+                            onChange={(toVersionId) =>
+                              selectVersionPair(pickerFromVersionId, toVersionId)
+                            }
+                            otherId={versionCompareFromVersionId}
+                            value={pickerToVersionId}
+                            versions={versions}
+                          />
                         </div>
                       ) : null}
-                      {versionSectionExpanded && versionCompareActive ? (
-                        <div className="version-comparison-body" id="version-comparison-body">
-                          {versionHistoryLoading ? (
-                            <div
-                              aria-live="polite"
-                              className="version-comparison-status"
-                              role="status"
-                            >
-                              <span aria-hidden className="version-comparison-spinner" />
-                              Loading version history…
-                            </div>
-                          ) : versions.length >= 2 &&
-                            pickerFromVersionId &&
-                            pickerToVersionId &&
-                            onVersionCompareRangeChange ? (
-                            <div className="version-picker-pair">
-                              <VersionPicker
-                                endpoint="from"
-                                label="From"
-                                onChange={(fromVersionId) =>
-                                  selectVersionPair(fromVersionId, pickerToVersionId)
-                                }
-                                otherId={versionCompareToVersionId}
-                                value={pickerFromVersionId}
-                                versions={versions}
-                              />
-                              <VersionPicker
-                                endpoint="to"
-                                label="To"
-                                onChange={(toVersionId) =>
-                                  selectVersionPair(pickerFromVersionId, toVersionId)
-                                }
-                                otherId={versionCompareFromVersionId}
-                                value={pickerToVersionId}
-                                versions={versions}
-                              />
-                            </div>
-                          ) : null}
-                          {versionCompare?.analysis.baseMovement?.changed ? (
-                            <div className="version-base-movement" role="status">
-                              <div>
-                                <strong>Base changed</strong>{' '}
-                                <CommitRefTooltip
-                                  commit={{
-                                    authoredAt:
-                                      versionCompare.analysis.baseMovement.from.committedAt,
-                                    sha: versionCompare.analysis.baseMovement.from.sha,
-                                    shortSha: versionCompare.analysis.baseMovement.from.shortSha,
-                                    subject: 'From target base',
-                                    webUrl: versionCompare.analysis.baseMovement.from.webUrl,
-                                  }}
-                                />{' '}
-                                →{' '}
-                                <CommitRefTooltip
-                                  commit={{
-                                    authoredAt: versionCompare.analysis.baseMovement.to.committedAt,
-                                    sha: versionCompare.analysis.baseMovement.to.sha,
-                                    shortSha: versionCompare.analysis.baseMovement.to.shortSha,
-                                    subject: 'To target base',
-                                    webUrl: versionCompare.analysis.baseMovement.to.webUrl,
-                                  }}
-                                />
-                              </div>
-                              {versionCompare.analysis.baseMovement.diffStat ? (
-                                <div className="version-base-movement-stat">
-                                  {formatBaseMovementCommitCount(
-                                    versionCompare.analysis.baseMovement,
-                                  )}{' '}
-                                  · {versionCompare.analysis.baseMovement.diffStat.filesChanged}{' '}
-                                  files ·{' '}
-                                  <span className="diffstat-additions">
-                                    +{versionCompare.analysis.baseMovement.diffStat.additions}
-                                  </span>{' '}
-                                  <span className="diffstat-deletions">
-                                    −{versionCompare.analysis.baseMovement.diffStat.deletions}
-                                  </span>{' '}
-                                  ·{' '}
-                                  {formatBaseMovementRelationship(
-                                    versionCompare.analysis.baseMovement.relationship,
-                                  )}
-                                  {formatSignedBaseInterval(
-                                    versionCompare.analysis.baseMovement.commitTimestampDeltaMs,
-                                  )
-                                    ? ` · ${formatSignedBaseInterval(
-                                        versionCompare.analysis.baseMovement.commitTimestampDeltaMs,
-                                      )}`
-                                    : ''}
-                                </div>
-                              ) : null}
-                              {(versionCompare.analysis.baseMovement.commits?.length ?? 0) > 0 ? (
-                                <details className="version-base-movement-commits">
-                                  <summary>
-                                    {versionCompare.analysis.baseMovement.relationship ===
-                                    'backward'
-                                      ? 'Show previous base commits'
-                                      : 'Show new base commits'}{' '}
-                                    (
-                                    {formatBaseMovementCommitCount(
-                                      versionCompare.analysis.baseMovement,
-                                    )}
-                                    )
-                                  </summary>
-                                  <div className="version-commit-evolution-list version-base-movement-commit-list">
-                                    {(versionCompare.analysis.baseMovement.commits ?? []).map(
-                                      (commit) => (
-                                        <div
-                                          className="version-commit-unit version-base-movement-commit"
-                                          key={commit.sha}
-                                        >
-                                          <CommitRefTooltip commit={commit} />
-                                          <span>{commit.subject}</span>
-                                        </div>
-                                      ),
-                                    )}
-                                  </div>
-                                </details>
-                              ) : null}
-                              {versionCompare.analysis.baseMovement.warning ? (
-                                <small>{versionCompare.analysis.baseMovement.warning}</small>
-                              ) : null}
-                              <small>
-                                Base branch changes are context only and excluded from this review.
-                              </small>
-                            </div>
-                          ) : null}
-                          {versionCompareLoading ? (
-                            <div
-                              aria-live="polite"
-                              className="version-comparison-status"
-                              role="status"
-                            >
-                              <span aria-hidden className="version-comparison-spinner" />
-                              Computing changes between versions…
-                            </div>
-                          ) : null}
-                          {versionCompareError ? (
-                            <div className="version-comparison-status error">
-                              {versionCompareError}
-                            </div>
-                          ) : null}
-                          <div className="version-commit-stack-header">
-                            <strong>Commit stack</strong>
-                            <button
-                              disabled={selectedVersionUnitIds.size === 0}
-                              onClick={clearVersionUnits}
-                              type="button"
-                            >
-                              View all commit changes
-                            </button>
+                      {versionCompare?.analysis.baseMovement?.changed ? (
+                        <div className="version-base-movement" role="status">
+                          <div>
+                            <strong>Base changed</strong>{' '}
+                            <CommitRefTooltip
+                              commit={{
+                                authoredAt: versionCompare.analysis.baseMovement.from.committedAt,
+                                sha: versionCompare.analysis.baseMovement.from.sha,
+                                shortSha: versionCompare.analysis.baseMovement.from.shortSha,
+                                subject: 'From target base',
+                                webUrl: versionCompare.analysis.baseMovement.from.webUrl,
+                              }}
+                            />{' '}
+                            →{' '}
+                            <CommitRefTooltip
+                              commit={{
+                                authoredAt: versionCompare.analysis.baseMovement.to.committedAt,
+                                sha: versionCompare.analysis.baseMovement.to.sha,
+                                shortSha: versionCompare.analysis.baseMovement.to.shortSha,
+                                subject: 'To target base',
+                                webUrl: versionCompare.analysis.baseMovement.to.webUrl,
+                              }}
+                            />
                           </div>
-                          {versionCommitEvolutionLoading ? (
-                            <div
-                              aria-live="polite"
-                              className="version-comparison-status"
-                              role="status"
-                            >
-                              <span aria-hidden className="version-comparison-spinner" />
-                              {versionCommitEvolutionProgress?.message ??
-                                'Analyzing commit evolution…'}
+                          {versionCompare.analysis.baseMovement.diffStat ? (
+                            <div className="version-base-movement-stat">
+                              {formatBaseMovementCommitCount(versionCompare.analysis.baseMovement)}{' '}
+                              · {versionCompare.analysis.baseMovement.diffStat.filesChanged} files ·{' '}
+                              <span className="diffstat-additions">
+                                +{versionCompare.analysis.baseMovement.diffStat.additions}
+                              </span>{' '}
+                              <span className="diffstat-deletions">
+                                −{versionCompare.analysis.baseMovement.diffStat.deletions}
+                              </span>{' '}
+                              ·{' '}
+                              {formatBaseMovementRelationship(
+                                versionCompare.analysis.baseMovement.relationship,
+                              )}
+                              {formatSignedBaseInterval(
+                                versionCompare.analysis.baseMovement.commitTimestampDeltaMs,
+                              )
+                                ? ` · ${formatSignedBaseInterval(
+                                    versionCompare.analysis.baseMovement.commitTimestampDeltaMs,
+                                  )}`
+                                : ''}
                             </div>
                           ) : null}
-                          {versionCommitEvolutionError ? (
-                            <details className="version-comparison-status error">
-                              <summary>Commit evolution could not be analyzed</summary>
-                              <small>{versionCommitEvolutionError}</small>
+                          {(versionCompare.analysis.baseMovement.commits?.length ?? 0) > 0 ? (
+                            <details className="version-base-movement-commits">
+                              <summary>
+                                {versionCompare.analysis.baseMovement.relationship === 'backward'
+                                  ? 'Show previous base commits'
+                                  : 'Show new base commits'}{' '}
+                                (
+                                {formatBaseMovementCommitCount(
+                                  versionCompare.analysis.baseMovement,
+                                )}
+                                )
+                              </summary>
+                              <div className="version-commit-evolution-list version-base-movement-commit-list">
+                                {(versionCompare.analysis.baseMovement.commits ?? []).map(
+                                  (commit) => (
+                                    <div
+                                      className="version-commit-unit version-base-movement-commit"
+                                      key={commit.sha}
+                                    >
+                                      <CommitRefTooltip commit={commit} />
+                                      <span>{commit.subject}</span>
+                                    </div>
+                                  ),
+                                )}
+                              </div>
                             </details>
                           ) : null}
-                          {versionCommitEvolution ? (
-                            <div className="version-commit-evolution">
-                              <div className="version-commit-evolution-list">
-                                {versionCommitEvolution.warnings?.map((warning) => (
-                                  <div className="version-commit-warning" key={warning}>
-                                    {warning}
-                                  </div>
-                                ))}
-                                {versionCommitEvolution.units.map((unit) => {
-                                  if (unit.kind === 'commit') {
-                                    return null;
-                                  }
-                                  const commit = evolutionUnitCommit(unit);
-                                  if (!commit) {
-                                    return null;
-                                  }
-                                  const unchanged =
-                                    unit.kind === 'retained' ||
-                                    unit.kind === 'rewritten-same-patch' ||
-                                    unit.kind === 'absorbed-into-base';
-                                  const symbol =
-                                    unit.kind === 'introduced'
-                                      ? '+'
-                                      : unit.kind === 'removed'
-                                        ? '−'
-                                        : unit.kind === 'revised'
-                                          ? '~'
-                                          : unit.kind === 'absorbed-into-base'
-                                            ? '↳'
-                                            : unit.kind === 'ambiguous'
-                                              ? '?'
-                                              : '·';
-                                  const kindClass = unchanged ? 'unchanged' : unit.kind;
-                                  const overlaps = evolutionUnitRebaseOverlaps(unit);
-                                  return (
-                                    <div className="version-commit-unit-block" key={unit.unitId}>
-                                      <button
-                                        aria-pressed={selectedVersionUnitIds.has(unit.unitId)}
-                                        className={`version-commit-unit ${kindClass}`}
-                                        disabled={!unit.reviewable}
-                                        onClick={() => {
-                                          if (unit.reviewable) {
-                                            selectOnlyVersionUnit(unit);
-                                          }
-                                        }}
-                                        type="button"
-                                      >
-                                        <span className={`version-commit-kind ${kindClass}`}>
-                                          {symbol}
-                                        </span>
-                                        <ReviewCommitRef
-                                          commit={commit}
-                                          focusable={false}
-                                          linkTrigger={false}
-                                        />
-                                        <span>{commit.subject}</span>
-                                      </button>
-                                      {overlaps.length > 0 ? (
-                                        <div className="version-commit-rebase-overlaps">
-                                          <span className="version-commit-rebase-overlaps-label">
-                                            Rebase overlap
-                                          </span>
-                                          {overlaps.map((overlap) => (
-                                            <div
-                                              className="version-commit-unit version-base-movement-commit"
-                                              key={`${unit.unitId}:${overlap.sha}`}
-                                            >
-                                              <CommitRefTooltip commit={overlap} />
-                                              <span>{overlap.subject}</span>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      ) : null}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
+                          {versionCompare.analysis.baseMovement.warning ? (
+                            <small>{versionCompare.analysis.baseMovement.warning}</small>
                           ) : null}
-                          {selectedVersionUnit ? (
-                            <div className="version-unit-scope">
-                              <span>Viewing one commit change</span>
-                              <button onClick={clearVersionUnits} type="button">
-                                View all commit changes
-                              </button>
-                            </div>
-                          ) : null}
-                          {versionCompare && !versionCompare.analysis.summary.empty ? (
-                            <div className="version-walkthrough-structure">
-                              <strong>Walkthrough structure</strong>
-                              <label>
-                                <input
-                                  checked={
-                                    selectedVersionWalkthroughStructure === 'commit-evolution'
-                                  }
-                                  disabled={
-                                    !versionCommitEvolution?.summary.completeCoverage ||
-                                    versionCommitEvolution.summary.reviewable === 0
-                                  }
-                                  name="version-walkthrough-structure"
-                                  onChange={() =>
-                                    setSelectedVersionWalkthroughStructure('commit-evolution')
-                                  }
-                                  type="radio"
-                                />
-                                Commit Evolution
-                                {versionCommitEvolution?.recommendation.suggestedStructure ===
-                                'commit-evolution'
-                                  ? ' — Recommended'
-                                  : ''}
-                              </label>
-                              <label>
-                                <input
-                                  checked={
-                                    selectedVersionWalkthroughStructure === 'complete-comparison'
-                                  }
-                                  name="version-walkthrough-structure"
-                                  onChange={() =>
-                                    setSelectedVersionWalkthroughStructure('complete-comparison')
-                                  }
-                                  type="radio"
-                                />
-                                Complete Comparison
-                                {versionCommitEvolution?.recommendation.suggestedStructure ===
-                                'complete-comparison'
-                                  ? ' — Recommended'
-                                  : ''}
-                              </label>
-                              <small>
-                                {versionCommitEvolution?.recommendation.rationale ??
-                                  'Complete Comparison is available while commit evolution loads.'}
-                              </small>
-                              <button
-                                aria-label={`Generate ${selectedVersionWalkthroughStructure} walkthrough`}
-                                disabled={
-                                  walkthroughStatus === 'generating' || walkthroughRequestPending
-                                }
-                                onClick={() => {
-                                  requestWalkthrough({
-                                    reviewStructure: selectedVersionWalkthroughStructure,
-                                  });
-                                  setVersionSectionExpanded(false);
-                                  changeSidebarMode('walkthrough');
-                                }}
-                                type="button"
-                              >
-                                Generate{' '}
-                                {selectedVersionWalkthroughStructure === 'commit-evolution'
-                                  ? 'Commit Evolution'
-                                  : 'Complete Comparison'}
-                              </button>
-                            </div>
-                          ) : null}
-                          {versionCompare && versionCompare.analysis.summary.empty ? (
-                            <div className="version-comparison-status">
-                              {versionCommitEvolution?.summary.reviewable
-                                ? 'The final patch is equivalent, but the commit stack changed.'
-                                : 'These versions have no intentional review changes.'}
-                            </div>
-                          ) : null}
+                          <small>
+                            Base branch changes are context only and excluded from this review.
+                          </small>
                         </div>
                       ) : null}
-                    </section>
+                      {versionCompareLoading ? (
+                        <div aria-live="polite" className="version-comparison-status" role="status">
+                          <span aria-hidden className="version-comparison-spinner" />
+                          Computing changes between versions…
+                        </div>
+                      ) : null}
+                      {versionCompareError ? (
+                        <div className="version-comparison-status error">{versionCompareError}</div>
+                      ) : null}
+                      <div className="version-commit-stack-header">
+                        <strong>Commit stack</strong>
+                        <button
+                          disabled={selectedVersionUnitIds.size === 0}
+                          onClick={clearVersionUnits}
+                          type="button"
+                        >
+                          View all commit changes
+                        </button>
+                      </div>
+                      {versionCommitEvolutionLoading ? (
+                        <div aria-live="polite" className="version-comparison-status" role="status">
+                          <span aria-hidden className="version-comparison-spinner" />
+                          {versionCommitEvolutionProgress?.message ?? 'Analyzing commit evolution…'}
+                        </div>
+                      ) : null}
+                      {versionCommitEvolutionError ? (
+                        <details className="version-comparison-status error">
+                          <summary>Commit evolution could not be analyzed</summary>
+                          <small>{versionCommitEvolutionError}</small>
+                        </details>
+                      ) : null}
+                      {versionCommitEvolution ? (
+                        <div className="version-commit-evolution">
+                          <div className="version-commit-evolution-list">
+                            {versionCommitEvolution.warnings?.map((warning) => (
+                              <div className="version-commit-warning" key={warning}>
+                                {warning}
+                              </div>
+                            ))}
+                            {versionCommitEvolution.units.map((unit) => {
+                              if (unit.kind === 'commit') {
+                                return null;
+                              }
+                              const commit = evolutionUnitCommit(unit);
+                              if (!commit) {
+                                return null;
+                              }
+                              const unchanged =
+                                unit.kind === 'retained' ||
+                                unit.kind === 'rewritten-same-patch' ||
+                                unit.kind === 'absorbed-into-base';
+                              const symbol =
+                                unit.kind === 'introduced'
+                                  ? '+'
+                                  : unit.kind === 'removed'
+                                    ? '−'
+                                    : unit.kind === 'revised'
+                                      ? '~'
+                                      : unit.kind === 'absorbed-into-base'
+                                        ? '↳'
+                                        : unit.kind === 'ambiguous'
+                                          ? '?'
+                                          : '·';
+                              const kindClass = unchanged ? 'unchanged' : unit.kind;
+                              const overlaps = evolutionUnitRebaseOverlaps(unit);
+                              return (
+                                <div className="version-commit-unit-block" key={unit.unitId}>
+                                  <button
+                                    aria-pressed={selectedVersionUnitIds.has(unit.unitId)}
+                                    className={`version-commit-unit ${kindClass}`}
+                                    disabled={!unit.reviewable}
+                                    onClick={() => {
+                                      if (unit.reviewable) {
+                                        selectOnlyVersionUnit(unit);
+                                      }
+                                    }}
+                                    type="button"
+                                  >
+                                    <span className={`version-commit-kind ${kindClass}`}>
+                                      {symbol}
+                                    </span>
+                                    <ReviewCommitRef
+                                      commit={commit}
+                                      focusable={false}
+                                      linkTrigger={false}
+                                    />
+                                    <span>{commit.subject}</span>
+                                  </button>
+                                  {overlaps.length > 0 ? (
+                                    <div className="version-commit-rebase-overlaps">
+                                      <span className="version-commit-rebase-overlaps-label">
+                                        Rebase overlap
+                                      </span>
+                                      {overlaps.map((overlap) => (
+                                        <div
+                                          className="version-commit-unit version-base-movement-commit"
+                                          key={`${unit.unitId}:${overlap.sha}`}
+                                        >
+                                          <CommitRefTooltip commit={overlap} />
+                                          <span>{overlap.subject}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+                      {selectedVersionUnit ? (
+                        <div className="version-unit-scope">
+                          <span>Viewing one commit change</span>
+                          <button onClick={clearVersionUnits} type="button">
+                            View all commit changes
+                          </button>
+                        </div>
+                      ) : null}
+                      {versionCompare && !versionCompare.analysis.summary.empty ? (
+                        <div className="version-walkthrough-structure">
+                          <strong>Walkthrough structure</strong>
+                          <label>
+                            <input
+                              checked={selectedVersionWalkthroughStructure === 'commit-evolution'}
+                              disabled={
+                                !versionCommitEvolution?.summary.completeCoverage ||
+                                versionCommitEvolution.summary.reviewable === 0
+                              }
+                              name="version-walkthrough-structure"
+                              onChange={() =>
+                                setSelectedVersionWalkthroughStructure('commit-evolution')
+                              }
+                              type="radio"
+                            />
+                            Commit Evolution
+                            {versionCommitEvolution?.recommendation.suggestedStructure ===
+                            'commit-evolution'
+                              ? ' — Recommended'
+                              : ''}
+                          </label>
+                          <label>
+                            <input
+                              checked={
+                                selectedVersionWalkthroughStructure === 'complete-comparison'
+                              }
+                              name="version-walkthrough-structure"
+                              onChange={() =>
+                                setSelectedVersionWalkthroughStructure('complete-comparison')
+                              }
+                              type="radio"
+                            />
+                            Complete Comparison
+                            {versionCommitEvolution?.recommendation.suggestedStructure ===
+                            'complete-comparison'
+                              ? ' — Recommended'
+                              : ''}
+                          </label>
+                          <small>
+                            {versionCommitEvolution?.recommendation.rationale ??
+                              'Complete Comparison is available while commit evolution loads.'}
+                          </small>
+                          <button
+                            aria-label={`${selectedWalkthroughLoaded ? 'Regenerate' : 'Load'} ${selectedVersionWalkthroughStructure} walkthrough`}
+                            disabled={!walkthroughGenerationReady}
+                            onClick={() => {
+                              requestWalkthroughStructure(selectedVersionWalkthroughStructure);
+                              setVersionSectionExpanded(false);
+                              changeSidebarMode('walkthrough');
+                            }}
+                            type="button"
+                          >
+                            {selectedWalkthroughLoaded ? 'Regenerate' : 'Load'}{' '}
+                            {selectedVersionWalkthroughStructure === 'commit-evolution'
+                              ? 'Commit Evolution'
+                              : 'Complete Comparison'}
+                          </button>
+                        </div>
+                      ) : null}
+                      {versionCompare && versionCompare.analysis.summary.empty ? (
+                        <div className="version-comparison-status">
+                          {versionCommitEvolution?.summary.reviewable
+                            ? 'The final patch is equivalent, but the commit stack changed.'
+                            : 'These versions have no intentional review changes.'}
+                        </div>
+                      ) : null}
+                    </div>
                   ) : null}
+                </section>
+              ) : null}
+              {sidebarMode === 'tree' ? (
+                <>
                   {versionCompareActive && selectedVersionUnit && versionUnitLoading ? (
                     <div className="sidebar-scope-status">Loading selected commit changes…</div>
                   ) : versionCompareActive && selectedVersionUnit && versionUnitError ? (
@@ -3841,7 +3849,9 @@ export function ReviewSurface({
                         className={`sidebar-walkthrough-status${walkthroughFailed ? '' : ' codex'}`}
                         title={walkthroughStatusDescription ?? undefined}
                       >
-                        {walkthroughFailed && failedGenerationUnits.length === 0 ? (
+                        {walkthroughAwaitingStructure ? (
+                          <strong>{walkthroughStatusTitle}</strong>
+                        ) : walkthroughFailed && failedGenerationUnits.length === 0 ? (
                           <strong>{walkthroughStatusTitle}</strong>
                         ) : !walkthroughFailed && walkthrough?.progress ? (
                           walkthrough.progress
@@ -4024,7 +4034,7 @@ export function ReviewSurface({
             ) : (
               <ReviewCodeView
                 {...commonReviewProps}
-                allowViewedToggle
+                allowViewedToggle={!isHistoricalRangeView}
                 files={visibleFiles}
                 forceExpandedPaths={forceExpandedPaths}
                 key={
@@ -4043,6 +4053,13 @@ export function ReviewSurface({
                 walkthroughNotes={emptyWalkthroughNotes}
               />
             )
+          ) : walkthroughAwaitingStructure ? (
+            <div className="empty-state">
+              <div className="empty-panel squircle">
+                <strong>{walkthroughStatusTitle}</strong>
+                <p>{walkthroughStatusDescription}</p>
+              </div>
+            </div>
           ) : walkthroughReady ? (
             <NarrativeWalkthroughView
               allowCommit={walkthrough?.commit != null}

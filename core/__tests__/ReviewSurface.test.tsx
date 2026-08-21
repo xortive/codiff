@@ -33,6 +33,11 @@ HTMLElement.prototype.scrollBy ??= function scrollBy() {};
 HTMLElement.prototype.scrollIntoView ??= function scrollIntoView() {};
 HTMLElement.prototype.scrollTo ??= function scrollTo() {};
 
+const findSelect = (container: HTMLElement, ariaLabel: string) =>
+  [...container.querySelectorAll('select')].find(
+    (node) => node.getAttribute('aria-label') === ariaLabel,
+  ) ?? null;
+
 const createMarkdownFile = (path = 'README.md') =>
   ({
     ...createChangedFile(path),
@@ -752,7 +757,7 @@ test('cached V5 walkthroughs explain unresolved authored code instead of omittin
   });
 });
 
-test('commit walkthroughs render commit boundaries and switch structure explicitly', async () => {
+test('commit walkthroughs expose cache-aware structure controls', async () => {
   const file = createChangedFile('src/commit.ts', { kind: 'commit' });
   const commitSha = '1'.repeat(40) as GitSha;
   const source = {
@@ -874,22 +879,73 @@ test('commit walkthroughs render commit boundaries and switch structure explicit
     await act(async () => {
       root.render(
         <ReviewSurface
-          capabilities={{ walkthrough: { onGenerate, status: 'ready' } }}
+          capabilities={{
+            walkthrough: {
+              error: { reason: 'Cached replacement failed.' },
+              onGenerate,
+              status: 'ready',
+            },
+          }}
           initialMode="walkthrough"
           snapshot={snapshot}
         />,
       );
     });
+    let structureSelect = findSelect(container, 'Walkthrough type');
+    expect(structureSelect?.value).toBe('commit-by-commit');
     expect(container.querySelector('.wt-unit-commit-ref')?.textContent).toContain(
       commitSha.slice(0, 8),
     );
-    const switchButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-      ({ textContent }) => textContent === 'Use net change',
+    expect(container.querySelector('.walkthrough-structure-error')?.textContent).toContain(
+      'Cached replacement failed.',
     );
-    expect(switchButton).not.toBeUndefined();
-    await act(async () => switchButton?.click());
+    const regenerateButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent === 'Regenerate',
+    );
+    expect(regenerateButton?.disabled).toBe(false);
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('button')].some(
+        ({ textContent }) => textContent === 'Load walkthrough',
+      ),
+    ).toBe(false);
+    await act(async () => regenerateButton?.click());
     await waitFor(() =>
-      expect(onGenerate).toHaveBeenCalledWith({ force: true, reviewStructure: 'net-change' }),
+      expect(onGenerate).toHaveBeenNthCalledWith(1, {
+        force: true,
+        reviewStructure: 'commit-by-commit',
+      }),
+    );
+    await act(async () => {
+      root.render(
+        <ReviewSurface
+          capabilities={{
+            walkthrough: {
+              error: { reason: 'Cached replacement failed.' },
+              onGenerate,
+              status: 'generating',
+            },
+          }}
+          initialMode="walkthrough"
+          snapshot={snapshot}
+        />,
+      );
+    });
+    structureSelect = findSelect(container, 'Walkthrough type');
+    expect(structureSelect?.disabled).toBe(false);
+    await act(async () => {
+      if (structureSelect) {
+        structureSelect.value = 'net-change';
+        structureSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    });
+    expect(structureSelect?.value).toBe('net-change');
+    const loadWalkthroughButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent === 'Load walkthrough',
+    );
+    expect(loadWalkthroughButton?.disabled).toBe(false);
+    await act(async () => loadWalkthroughButton?.click());
+    await waitFor(() =>
+      expect(onGenerate).toHaveBeenNthCalledWith(2, { reviewStructure: 'net-change' }),
     );
   } finally {
     await act(async () => root.unmount());
@@ -897,7 +953,7 @@ test('commit walkthroughs render commit boundaries and switch structure explicit
   }
 });
 
-test('shows the selected commit structure before generation and waits for commit history', async () => {
+test('keeps PR structure selection active and waits for an explicit cache request', async () => {
   const file = createChangedFile('src/pending.ts');
   const source = {
     baseSha: 'a'.repeat(40) as GitSha,
@@ -959,11 +1015,16 @@ test('shows the selected commit structure before generation and waits for commit
         />,
       );
     });
-    expect(container.querySelector('.walkthrough-structure-controls')?.textContent).toContain(
-      'Structured by commits',
+    const structureSelect = findSelect(container, 'Walkthrough type');
+    const loadWalkthroughButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent === 'Load walkthrough',
     );
+    expect(structureSelect?.value).toBe('commit-by-commit');
+    expect(structureSelect?.disabled).toBe(false);
+    expect(loadWalkthroughButton?.disabled).toBe(true);
     expect(container.textContent).toContain('Loading commit structure…');
     expect(onGenerate).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Choose a walkthrough type');
 
     await act(async () => {
       root.render(
@@ -976,6 +1037,13 @@ test('shows the selected commit structure before generation and waits for commit
         />,
       );
     });
+    expect(onGenerate).not.toHaveBeenCalled();
+    expect(container.querySelector('.walkthrough-progress-timer')).toBeNull();
+    const readyLoadWalkthroughButton = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find(({ textContent }) => textContent === 'Load walkthrough');
+    expect(readyLoadWalkthroughButton?.disabled).toBe(false);
+    await act(async () => readyLoadWalkthroughButton?.click());
     await waitFor(() =>
       expect(onGenerate).toHaveBeenCalledWith({ reviewStructure: 'commit-by-commit' }),
     );
@@ -1204,40 +1272,67 @@ test('selects review versions and loads one Evolution Unit into the Tree', async
     },
   } satisfies SharedWalkthroughSnapshot;
   const onLoadVersionCommitDiff = vi.fn(async () => [unitFile]);
+  let resolveCommitRange!: (
+    files: ReadonlyArray<SharedWalkthroughSnapshot['files'][number]>,
+  ) => void;
+  const commitRangeFiles = new Promise<ReadonlyArray<SharedWalkthroughSnapshot['files'][number]>>(
+    (resolve) => {
+      resolveCommitRange = resolve;
+    },
+  );
+  const onLoadCommitRangeDiff = vi.fn(() => commitRangeFiles);
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
+  const renderSurface = (versionComparisonEnabled: boolean) => (
+    <ReviewSurface
+      capabilities={{
+        desktop: {
+          commitScope: {
+            commits: [beforeCommit, afterCommit],
+            onLoadRangeDiff: onLoadCommitRangeDiff,
+          },
+          versionComparison: {
+            commitEvolution: evolution,
+            enabled: versionComparisonEnabled,
+            fromVersionId: versions[0].versionId,
+            onExit: () => {},
+            onLoadUnitDiff: onLoadVersionCommitDiff,
+            onOpen: () => {},
+            onRangeChange: () => {},
+            ...(versionComparisonEnabled ? { result: versionCompare } : {}),
+            toVersionId: versions[1].versionId,
+            versions,
+          },
+        },
+      }}
+      initialMode="tree"
+      snapshot={snapshot}
+    />
+  );
 
   try {
     sessionStorage.clear();
     await act(async () => {
-      root.render(
-        <ReviewSurface
-          capabilities={{
-            desktop: {
-              commitScope: {
-                commits: [beforeCommit, afterCommit],
-                onLoadRangeDiff: async () => [],
-              },
-              versionComparison: {
-                commitEvolution: evolution,
-                enabled: true,
-                fromVersionId: versions[0].versionId,
-                onExit: () => {},
-                onLoadUnitDiff: onLoadVersionCommitDiff,
-                onOpen: () => {},
-                onRangeChange: () => {},
-                result: versionCompare,
-                toVersionId: versions[1].versionId,
-                versions,
-              },
-            },
-          }}
-          initialMode="tree"
-          snapshot={snapshot}
-        />,
-      );
+      root.render(renderSurface(false));
     });
+    const viewCommitRangeButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent === 'View commit range',
+    );
+    await act(async () => viewCommitRangeButton?.click());
+    const commitRows = container.querySelectorAll<HTMLButtonElement>('.commit-range-row');
+    await act(async () => commitRows[0]?.click());
+    await act(async () => {
+      commitRows[0]?.click();
+      await Promise.resolve();
+    });
+    expect(onLoadCommitRangeDiff).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('Loading selected commit changes…');
+    expect(container.textContent).toContain('src/aggregate.ts');
+    await act(async () => resolveCommitRange([unitFile]));
+    await waitFor(() => expect(container.textContent).toContain('src/unit.ts'));
+    await act(async () => root.render(renderSurface(true)));
+    expect(onLoadCommitRangeDiff).toHaveBeenCalledTimes(1);
 
     expect(container.querySelector('.version-picker-pair')?.textContent).toContain('v1');
     expect(container.querySelector('.version-picker-pair')?.textContent).toContain('v2');
@@ -1247,6 +1342,24 @@ test('selects review versions and loads one Evolution Unit into the Tree', async
     await act(async () => unitButton?.click());
     await waitFor(() => expect(onLoadVersionCommitDiff).toHaveBeenCalledWith(unitId));
     await waitFor(() => expect(container.textContent).toContain('src/unit.ts'));
+    const comparisonToggle = container.querySelector<HTMLButtonElement>(
+      '.version-comparison-toggle',
+    );
+    await act(async () => comparisonToggle?.click());
+    const walkthroughTab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+      ({ textContent }) => textContent === 'Walkthrough',
+    );
+    await act(async () => walkthroughTab?.click());
+    expect(container.querySelector('.version-comparison-section')).not.toBeNull();
+    expect(container.querySelector('.version-picker-pair')).toBeNull();
+    await act(async () => comparisonToggle?.click());
+    await waitFor(() => expect(container.querySelector('.version-picker-pair')).not.toBeNull());
+    await act(async () => root.render(renderSurface(false)));
+    expect(container.querySelector('.version-comparison-section')).not.toBeNull();
+    expect(container.querySelector('.version-tree-commit-scope')).toBeNull();
+    expect(container.querySelector('.comparison-range-pill')?.textContent).toBe(
+      'All commit changes',
+    );
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -1389,6 +1502,205 @@ test('renders one branch-safe merge request comparison summary', async () => {
     expect(unbrokenBranchRef?.getAttribute('aria-label')).toBe(unbrokenBranch);
     expect(unbrokenBranchRef?.getAttribute('title')).toBe(unbrokenBranch);
     expect(unbrokenBranchRef?.querySelector('wbr')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+test('gates historical version comparisons and commit sub-ranges read-only', async () => {
+  const baseSha = '0'.repeat(40) as GitSha;
+  const beforeSha = '1'.repeat(40) as GitSha;
+  const afterSha = '2'.repeat(40) as GitSha;
+  const source = {
+    baseSha,
+    headSha: afterSha,
+    number: 42,
+    owner: 'example',
+    provider: 'github',
+    repo: 'repo',
+    title: 'Historical range gating',
+    type: 'pull-request',
+    url: 'https://github.com/example/repo/pull/42',
+  } as const;
+  const versions = [
+    {
+      createdAt: '2026-08-03T12:00:00.000Z',
+      number: 1,
+      range: { base: versionRevision(baseSha, 'Base'), head: versionRevision(beforeSha, 'v1') },
+      versionId: 'version-1' as ReviewVersionOption['versionId'],
+    },
+    {
+      createdAt: '2026-08-04T12:00:00.000Z',
+      isHead: true,
+      number: 2,
+      previousCreatedAt: '2026-08-03T12:00:00.000Z',
+      previousNumber: 1,
+      range: { base: versionRevision(baseSha, 'Base'), head: versionRevision(afterSha, 'v2') },
+      versionId: 'version-2' as ReviewVersionOption['versionId'],
+    },
+  ] satisfies ReadonlyArray<ReviewVersionOption>;
+  const beforeCommit = {
+    authoredAt: '2026-08-03T12:00:00.000Z',
+    authorName: 'Author',
+    parentShas: [baseSha],
+    sha: beforeSha,
+    shortSha: beforeSha.slice(0, 8),
+    subject: 'Add behavior',
+  };
+  const afterCommit = {
+    ...beforeCommit,
+    authoredAt: '2026-08-04T12:00:00.000Z',
+    parentShas: [beforeSha],
+    sha: afterSha,
+    shortSha: afterSha.slice(0, 8),
+    subject: 'Refine behavior',
+  };
+  const file = createChangedFile('src/gated.ts');
+  const versionCompare = {
+    analysis: {
+      summary: {
+        addedLines: 1,
+        baseMoved: false,
+        commentsAffected: 0,
+        conflictFiles: 0,
+        deletedLines: 1,
+        empty: false,
+        filesChanged: 1,
+        intentionalFiles: 1,
+        noiseFiles: 0,
+      },
+    },
+    comparison: { after: versions[1].range, before: versions[0].range },
+    files: [file],
+    from: versions[0],
+    to: versions[1],
+  } satisfies DiffComparisonView;
+  const snapshot = {
+    branch: 'feature',
+    codiffVersion: 'test',
+    exportedAt: '2026-08-04T12:00:00.000Z',
+    files: [file],
+    kind: 'codiff-walkthrough-share',
+    preferences: {
+      codeFontFamily: 'Fira Code',
+      codeFontSize: 13,
+      diffStyle: 'split',
+      showWhitespace: false,
+      theme: 'system',
+      wordWrap: false,
+    },
+    repository: { root: '/repo', source },
+    version: 1,
+    walkthrough: {
+      agent: 'codex',
+      chapters: [],
+      focus: 'Gate historical scopes.',
+      generatedAt: '2026-08-04T12:00:00.000Z',
+      kind: 'narrative',
+      repo: { branch: 'feature', root: '/repo' },
+      source,
+      support: [],
+      title: 'Historical range gating',
+      version: 4,
+    },
+  } satisfies SharedWalkthroughSnapshot;
+  const onSubmitReview = vi.fn(async () => ({
+    status: 'submitted' as const,
+    submittedDraftIds: [],
+  }));
+  const onToggleViewed = vi.fn();
+  const onLoadRangeDiff = vi.fn(async () => [file]);
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const renderSurface = (versionComparisonEnabled: boolean) => (
+    <ReviewSurface
+      capabilities={{
+        comments: {
+          authoring: {
+            canCreateInline: true,
+          },
+          destination: 'provider',
+          inline: {},
+          reviewSession: {
+            drafts: {
+              onChange: () => {},
+              value: [],
+            },
+            draftScope: 'github:example/repo#42',
+            submit: onSubmitReview,
+          },
+        },
+        desktop: {
+          commitScope: {
+            commits: [beforeCommit, afterCommit],
+            onLoadRangeDiff,
+          },
+          onToggleViewed,
+          versionComparison: {
+            enabled: versionComparisonEnabled,
+            fromVersionId: versions[0].versionId,
+            onExit: () => {},
+            onOpen: () => {},
+            onRangeChange: () => {},
+            ...(versionComparisonEnabled ? { result: versionCompare } : {}),
+            toVersionId: versions[1].versionId,
+            versions,
+          },
+        },
+      }}
+      initialMode="tree"
+      snapshot={snapshot}
+    />
+  );
+
+  const findApproveButton = () =>
+    [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent?.trim() === 'Approve',
+    );
+
+  try {
+    sessionStorage.clear();
+    await act(async () => {
+      root.render(renderSurface(false));
+    });
+    expect(container.querySelector('.codiff-file-comment-button')).not.toBeNull();
+    expect(container.querySelector('.codiff-viewed-button')).not.toBeNull();
+    expect(findApproveButton()).not.toBeUndefined();
+
+    // Entering historical version comparison disables commenting, viewed sync, and PR review buttons.
+    await act(async () => {
+      root.render(renderSurface(true));
+    });
+    expect(container.querySelector('.codiff-file-comment-button')).toBeNull();
+    expect(container.querySelector('.codiff-viewed-button')).toBeNull();
+    expect(findApproveButton()).toBeUndefined();
+
+    // Returning to HEAD restores interactive controls.
+    await act(async () => {
+      root.render(renderSurface(false));
+    });
+    expect(container.querySelector('.codiff-file-comment-button')).not.toBeNull();
+    expect(container.querySelector('.codiff-viewed-button')).not.toBeNull();
+    expect(findApproveButton()).not.toBeUndefined();
+
+    // Selecting a commit sub-range gates the view read-only too.
+    const viewCommitRangeButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+      ({ textContent }) => textContent === 'View commit range',
+    );
+    await act(async () => viewCommitRangeButton?.click());
+    const commitRows = container.querySelectorAll<HTMLButtonElement>('.commit-range-row');
+    await act(async () => commitRows[0]?.click());
+    await act(async () => {
+      commitRows[0]?.click();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(container.querySelector('.codiff-file-comment-button')).toBeNull();
+      expect(container.querySelector('.codiff-viewed-button')).toBeNull();
+      expect(findApproveButton()).toBeUndefined();
+    });
   } finally {
     await act(async () => root.unmount());
     container.remove();
