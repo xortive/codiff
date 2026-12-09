@@ -172,20 +172,21 @@ const readSharedWalkthrough = (key) => {
 
 /** @param {string | undefined} key @param {import('../core/types.ts').PersistedWalkthrough} walkthrough */
 const writeSharedWalkthrough = (key, walkthrough) => {
-  const source = walkthrough && walkthrough.version === 5 ? walkthrough.narrative : walkthrough;
-  if (!key || !source || source.context) return;
-  if (walkthrough.version === 5 && source.structure !== 'single-diff') return;
+  if (!key || !walkthrough) return;
+  if (walkthrough.version === 5 && walkthrough.narrative.structure !== 'single-diff') return;
+  const content = walkthrough.version === 5 ? walkthrough.narrative.content : walkthrough;
+  if (!content || content.context) return;
   const v4Document =
     walkthrough.version === 5
       ? {
-          agent: source.agent,
-          chapters: source.chapters,
-          ...(source.commit ? { commit: source.commit } : {}),
-          focus: source.focus,
-          generatedAt: source.generatedAt,
-          kind: source.kind,
-          support: source.support,
-          title: source.title,
+          agent: content.agent,
+          chapters: content.chapters,
+          ...(content.commit ? { commit: content.commit } : {}),
+          focus: content.focus,
+          generatedAt: content.generatedAt,
+          kind: content.kind,
+          support: content.support,
+          title: content.title,
           version: 4,
         }
       : walkthrough;

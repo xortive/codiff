@@ -2174,7 +2174,7 @@ fn a_cached_walkthrough_opens_as_a_walkthrough_file() {
             assert.equal(document?.chapters[0].stops[0].title, 'Cached stop');
             assert.equal(cache.readSharedWalkthrough(cache.walkthroughKey(state,'claude','sonnet',undefined,'other')), undefined);
             const walkthrough = await normalizeNarrativeWalkthrough(document, state.files, state);
-            walkthrough.narrative.chapters[0].stops[0].title = 'Desktop stop';
+            walkthrough.narrative.content.chapters[0].stops[0].title = 'Desktop stop';
             cache.writeSharedWalkthrough(key, walkthrough);
         })().catch(e => {console.error(e); process.exitCode=1;});
     "#]).arg(repo.path()).env("CODIFF_CONFIG_DIR", cache.path())

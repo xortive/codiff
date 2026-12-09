@@ -47,8 +47,10 @@ type UploadedBody = {
     };
     version: number;
     walkthrough: {
-      agent: string;
-      title: string;
+      narrative: {
+        content: { agent: string; title: string };
+        structure: string;
+      };
       version: number;
     };
   };
@@ -223,9 +225,11 @@ test('headless share uploads the canonical snapshot and prints its URL', async (
     version: 1,
     walkthrough: {
       narrative: {
-        agent: 'codex',
+        content: {
+          agent: 'codex',
+          title: 'Example update',
+        },
         structure: 'single-diff',
-        title: 'Example update',
       },
       version: 5,
     },
@@ -515,9 +519,11 @@ exit 1
     });
     expect(body.snapshot.walkthrough).toMatchObject({
       narrative: {
-        agent: 'codex',
+        content: {
+          agent: 'codex',
+          title: 'Example update',
+        },
         structure: 'single-diff',
-        title: 'Example update',
       },
       version: 5,
     });
@@ -634,9 +640,11 @@ process.stdin.on('end', () => {
   expect(JSON.stringify(body)).not.toContain(privateMessage);
   expect(body.snapshot.walkthrough).toMatchObject({
     narrative: {
-      agent: 'agy',
+      content: {
+        agent: 'agy',
+        title: 'Example update',
+      },
       structure: 'single-diff',
-      title: 'Example update',
     },
     version: 5,
   });
