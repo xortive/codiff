@@ -39,6 +39,8 @@ const session: EditSession = {
     reviewIdentity: { fingerprint: file.fingerprint, key: file.path },
     section: file.sections[0]!,
     sectionCount: 1,
+    showWhitespace: false,
+    usesWhitespaceOverride: false,
   },
   originalContent,
   originalDiff: parseDiffFromFile(

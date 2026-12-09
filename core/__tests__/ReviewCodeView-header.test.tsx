@@ -26,6 +26,8 @@ const meta: CodeViewItemMetadata = {
   reviewIdentity: { fingerprint: file.fingerprint, key: file.path },
   section: file.sections[0]!,
   sectionCount: 1,
+  showWhitespace: false,
+  usesWhitespaceOverride: false,
 };
 let store: CodeEditingStore;
 const refresh = vi.fn(async () => true);

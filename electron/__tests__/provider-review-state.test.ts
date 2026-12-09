@@ -306,7 +306,10 @@ if (resource.includes('/compare/')) {
   }));
 } else {
   process.stdout.write(JSON.stringify({
+    additions: 12,
     base: { ref: 'main', sha: '${baseSha}' },
+    changed_files: 2,
+    deletions: 4,
     head: { sha: '${headSha}' },
     title: 'Review Range Artifacts',
     user: { login: 'ada' },
@@ -326,6 +329,7 @@ if (resource.includes('/compare/')) {
     const state = await readPullRequestState(directory, source);
 
     expect(state.files).toHaveLength(2);
+    expect(state.diffStat).toEqual({ additions: 12, deletions: 4, filesChanged: 2 });
     expect(state.files[0]).toMatchObject({ path: 'src/app.ts', status: 'modified' });
     expect(state.files[0]?.sections[0]).toMatchObject({
       id: 'src/app.ts:pull-request:7',
@@ -462,6 +466,9 @@ if (resource.includes('/repository/compare?')) {
     expect(calls).toHaveLength(2);
     const compare = calls.find((args) => args.some((arg) => arg.includes('/repository/compare')));
     expect(compare).toBeDefined();
+    expect(
+      calls.filter((args) => args.every((arg) => !arg.includes('/repository/compare'))),
+    ).toHaveLength(1);
     expect(compare?.join(' ')).toContain(`from=${baseSha}`);
     expect(compare?.join(' ')).not.toContain(startSha);
     expect(calls.flat()).not.toContainEqual(expect.stringMatching(/merge_requests\/7\/diffs/));

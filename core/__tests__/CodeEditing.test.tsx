@@ -49,6 +49,8 @@ const metadata: CodeViewItemMetadata = {
   reviewIdentity: { fingerprint: file.fingerprint, key: file.path },
   section: file.sections[0]!,
   sectionCount: 1,
+  showWhitespace: false,
+  usesWhitespaceOverride: false,
 };
 const otherFile = createChangedFile('other.txt');
 const otherItem: CodeViewDiffItem<ReviewAnnotationMetadata> = {

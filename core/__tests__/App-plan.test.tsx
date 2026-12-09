@@ -78,6 +78,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   })),
   cancelDiffContentRequest: vi.fn(),
   cancelNarrativeWalkthrough: vi.fn(async () => {}),
+  cancelReviewVersionEvolution: vi.fn(async () => {}),
   completePlan: vi.fn(async () => {}),
   createWalkthroughCommit: vi.fn(async () => ({
     sha: '0'.repeat(40) as GitSha,
@@ -124,6 +125,21 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   getRepositoryState: vi.fn(async () => repositoryState),
   getReviewComments: vi.fn(async () => ({ generalComments: [], reviewComments: [] })),
   getReviewProjects: vi.fn(async () => []),
+  getReviewVersionAggregate: vi.fn(async () => {
+    throw new Error('Not used.');
+  }),
+  getReviewVersionCompare: vi.fn(async () => {
+    throw new Error('Not used.');
+  }),
+  getReviewVersionEvolution: vi.fn(async () => {
+    throw new Error('Not used.');
+  }),
+  getReviewVersions: vi.fn(async () => {
+    throw new Error('Not used.');
+  }),
+  getReviewVersionUnitDiff: vi.fn(async () => {
+    throw new Error('Not used.');
+  }),
   getTerminalHelperStatus: vi.fn(async () => ({
     command: 'codiff',
     installed: true,
@@ -151,6 +167,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   onPlanCloseRequested: vi.fn(() => () => {}),
   onRefreshRequest: vi.fn(() => () => {}),
   onRepositoryChanged: vi.fn(() => () => {}),
+  onReviewVersionEvolutionProgress: vi.fn(() => () => {}),
   onUpdateStatusChanged: vi.fn(() => () => {}),
   onWalkthroughCommitOutput: vi.fn(() => () => {}),
   onWalkthroughProgress: vi.fn(() => () => {}),
@@ -181,6 +198,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   setDiffStyle: vi.fn(async () => {}),
   setPullRequestFileViewed: vi.fn(async () => {}),
   setShowOutdated: vi.fn(async () => {}),
+  setShowWhitespace: vi.fn(async () => {}),
   setWordWrap: vi.fn(async () => {}),
   sharePlan: vi.fn(async () => ({
     status: 'uploaded' as const,

@@ -177,6 +177,33 @@ test('uses native Git before GitHub transport and falls back with normalized byt
   expect(fallback.get(`${'a'.repeat(40)}:src/provider.txt`)?.provenance.kind).toBe('github-api');
 });
 
+test('reads immutable local GitHub blobs after the logical review head changes', async () => {
+  await using directory = await createRepository();
+  await writeFile(join(directory.path, 'src/native.txt'), 'native\n');
+  git(directory.path, 'add', '.');
+  git(directory.path, 'commit', '--quiet', '-m', 'Add native file');
+  const sha = git(directory.path, 'rev-parse', 'HEAD');
+  const transport = {
+    request: vi.fn(async () => ({ head: { sha: 'b'.repeat(40) } })),
+  };
+
+  const result = await readGitHubFileBlobArtifacts(
+    directory.path,
+    {
+      headSha: 'a'.repeat(40),
+      number: 1,
+      owner: 'example',
+      repo: 'repo',
+    },
+    [{ maxBytes: 1024, path: 'src/native.txt', ref: sha }],
+    transport,
+  );
+
+  expect(new TextDecoder().decode(result.get(`${sha}:src/native.txt`)?.bytes)).toBe('native\n');
+  expect(result.get(`${sha}:src/native.txt`)?.provenance.kind).toBe('native-git');
+  expect(transport.request).not.toHaveBeenCalled();
+});
+
 test('normalizes GitLab fallback through the same commit-content adapter shape', async () => {
   await using directory = await createRepository();
   const transport = {
@@ -197,6 +224,33 @@ test('normalizes GitLab fallback through the same commit-content adapter shape',
 
   expect(new TextDecoder().decode(blob?.bytes)).toBe('gitlab\n');
   expect(blob?.provenance.kind).toBe('gitlab-api');
+});
+
+test('reads immutable local GitLab blobs after the logical review head changes', async () => {
+  await using directory = await createRepository();
+  await writeFile(join(directory.path, 'src/native.txt'), 'native\n');
+  git(directory.path, 'add', '.');
+  git(directory.path, 'commit', '--quiet', '-m', 'Add native file');
+  const sha = git(directory.path, 'rev-parse', 'HEAD');
+  const transport = {
+    request: vi.fn(async () => ({ diff_refs: { head_sha: 'b'.repeat(40) } })),
+  };
+
+  const result = await readGitLabFileBlobArtifacts(
+    directory.path,
+    {
+      headSha: 'a'.repeat(40),
+      host: 'gitlab.example.com',
+      number: 1,
+      projectPath: 'group/project',
+    },
+    [{ maxBytes: 1024, path: 'src/native.txt', ref: sha }],
+    transport,
+  );
+
+  expect(new TextDecoder().decode(result.get(`${sha}:src/native.txt`)?.bytes)).toBe('native\n');
+  expect(result.get(`${sha}:src/native.txt`)?.provenance.kind).toBe('native-git');
+  expect(transport.request).not.toHaveBeenCalled();
 });
 
 test('rejects provider fallback after the logical review head changes', async () => {
