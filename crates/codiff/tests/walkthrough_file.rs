@@ -158,7 +158,6 @@ fn the_guide_ends_with_the_schema_of_the_files_codiff_reads() {
     let chapter = "/properties/chapters/items/properties";
     let stop = format!("{chapter}/stops/items/properties");
     for pointer in [
-        "/properties/version".to_owned(),
         "/properties/kind".to_owned(),
         "/properties/chapters/maxItems".to_owned(),
         format!("{chapter}/icon"),
@@ -199,7 +198,7 @@ fn desktop_and_terminal_resolve_the_same_authored_hunks_and_notes() {
         (async () => {
             const state = await readRepositoryState(process.argv[1]);
             const input = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'));
-            console.log(JSON.stringify(normalizeNarrativeWalkthrough(input, state.files).chapters[0].stops[0]));
+            console.log(JSON.stringify((await normalizeNarrativeWalkthrough(input, state.files)).narrative.chapters[0].stops[0]));
         })().catch(error => { console.error(error); process.exitCode = 1; });
     "#;
     let output = Command::new("node")

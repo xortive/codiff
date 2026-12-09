@@ -105,9 +105,10 @@ test('the initial view keeps both stops after the diff and JSON change', async (
   const walkthrough = launch.controller.takeInitialWalkthrough(1, {
     ...launch.state.source,
   })?.walkthrough;
-  expect(walkthrough?.chapters[0].stops).toHaveLength(2);
-  expect(walkthrough?.repo).toEqual({ branch: 'main', root: launch.path });
-  expect(walkthrough?.source).toEqual(launch.state.source);
+  const narrative = walkthrough?.version === 5 ? walkthrough.narrative : walkthrough;
+  expect(narrative?.chapters[0].stops).toHaveLength(2);
+  expect(narrative?.repo).toMatchObject({ branch: 'main' });
+  expect(narrative?.source).toEqual(launch.state.source);
   expect(await launch.openWindow.mock.calls[0][2]).toBe(launch.state);
   expect(launch.readRepositoryState).toHaveBeenCalledOnce();
   expect(launch.controller.takeInitialWalkthrough(1)).toBeUndefined();

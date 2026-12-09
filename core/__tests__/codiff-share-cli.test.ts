@@ -222,9 +222,12 @@ test('headless share uploads the canonical snapshot and prints its URL', async (
     },
     version: 1,
     walkthrough: {
-      agent: 'codex',
-      title: 'Example update',
-      version: 4,
+      narrative: {
+        agent: 'codex',
+        structure: 'single-diff',
+        title: 'Example update',
+      },
+      version: 5,
     },
   });
 });
@@ -511,9 +514,12 @@ exit 1
       title: 'Update example',
     });
     expect(body.snapshot.walkthrough).toMatchObject({
-      agent: 'codex',
-      title: 'Example update',
-      version: 4,
+      narrative: {
+        agent: 'codex',
+        structure: 'single-diff',
+        title: 'Example update',
+      },
+      version: 5,
     });
   },
   15_000,
@@ -627,8 +633,11 @@ process.stdin.on('end', () => {
   expect(body.snapshot.walkthrough).not.toHaveProperty('context');
   expect(JSON.stringify(body)).not.toContain(privateMessage);
   expect(body.snapshot.walkthrough).toMatchObject({
-    agent: 'agy',
-    title: 'Example update',
-    version: 4,
+    narrative: {
+      agent: 'agy',
+      structure: 'single-diff',
+      title: 'Example update',
+    },
+    version: 5,
   });
 }, 15_000);

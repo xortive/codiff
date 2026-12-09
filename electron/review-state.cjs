@@ -170,11 +170,27 @@ const readSharedWalkthrough = (key) => {
   }
 };
 
-/** @param {string | undefined} key @param {import('../core/types.ts').NarrativeWalkthrough} walkthrough */
+/** @param {string | undefined} key @param {import('../core/types.ts').PersistedWalkthrough} walkthrough */
 const writeSharedWalkthrough = (key, walkthrough) => {
-  if (!key || walkthrough.context) return;
+  const source = walkthrough && walkthrough.version === 5 ? walkthrough.narrative : walkthrough;
+  if (!key || !source || source.context) return;
+  if (walkthrough.version === 5 && source.structure !== 'single-diff') return;
+  const v4Document =
+    walkthrough.version === 5
+      ? {
+          agent: source.agent,
+          chapters: source.chapters,
+          ...(source.commit ? { commit: source.commit } : {}),
+          focus: source.focus,
+          generatedAt: source.generatedAt,
+          kind: source.kind,
+          support: source.support,
+          title: source.title,
+          version: 4,
+        }
+      : walkthrough;
   // Persist authoring fields. Both clients reconstruct display hunks from the live diff.
-  const document = JSON.stringify(walkthrough, (name, value) =>
+  const document = JSON.stringify(v4Document, (name, value) =>
     ['hunks', 'repo', 'source', 'meta', 'context'].includes(name) ? undefined : value,
   );
   if (Buffer.byteLength(document) > 8 * 1024 * 1024) return;

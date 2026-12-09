@@ -42,9 +42,12 @@ const {
 const { readCodeThemes } = require('./code-themes.cjs');
 const { attachExternalLinkHandling } = require('./external-links.cjs');
 const { listReviewRequests, readReviewProjects } = require('./git-state/review-requests.cjs');
-const { AGY_MODELS, DEFAULT_AGY_MODEL } = require('./agy.cjs');
+const { AGY_MODELS, DEFAULT_AGY_MODEL, readAgyConfiguredDefaultModel } = require('./agy.cjs');
 const { readAgyModels, resolveAgyCatalogWithDefault } = require('./agy-models.cjs');
 const { getOpenAIModelReasoningEffort, normalizeOpenAIModel } = require('./codex.cjs');
+const { normalizeClaudeModel } = require('./claude.cjs');
+const { normalizeOpenCodeModel, renderOpenCodeCommand } = require('./opencode.cjs');
+const { parseJSONMessage } = require('./agent-shared.cjs');
 const { readCodexModels } = require('./codex-models.cjs');
 const { readPiModels } = require('./pi-models.cjs');
 const { createModelCatalog } = require('./model-discovery-command.cjs');
@@ -122,7 +125,6 @@ const {
 const {
   NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
   assertWalkthroughHunkIdsResolve,
-  buildNarrativeWalkthroughPrompt,
   createNarrativeWalkthroughGenerationRequest,
   getNarrativeWalkthroughCacheKey,
   narrativeWalkthroughResponseSchema,
@@ -149,7 +151,15 @@ const {
   invokeWalkthroughModel,
   parseStructuredModelResponse,
 } = require('./walkthrough-model-invocation.cjs');
-const { readStoredWalkthrough, writeStoredWalkthrough } = require('./walkthrough-store.cjs');
+const {
+  readStoredWalkthrough,
+  replaceStoredAssessment,
+  writeStoredWalkthrough,
+} = require('./walkthrough-store.cjs');
+const { buildWalkthroughAssessmentPlan } = require('./walkthrough-assessment-plan.cjs');
+const { createWalkthroughAssessmentScheduler } = require('./walkthrough-assessment-scheduler.cjs');
+const { loadAuthoring, parsePersistedWalkthrough } = require('./walkthrough-authoring-bridge.cjs');
+const { walkthroughAssessmentResponseSchema } = require('./narrative-walkthrough-schema.cjs');
 const { uploadSharedSnapshot } = require('./shared-walkthrough-upload.cjs');
 const {
   resolvePlanShareTarget,
@@ -209,6 +219,9 @@ const windowRepositoryRequests = new Map();
 /** @type {Map<number, number>} */
 const walkthroughProgressGenerations = new Map();
 const walkthroughGenerationCoordinator = createWalkthroughGenerationCoordinator();
+const walkthroughAssessmentScheduler = createWalkthroughAssessmentScheduler({
+  replace: replaceStoredAssessment,
+});
 /** @type {Map<number, string>} */
 const planInitialVersions = new Map();
 /** @type {Set<number>} */
@@ -2212,6 +2225,15 @@ ipcMain.handle('codiff:cancelNarrativeWalkthrough', (event) => {
   walkthroughGenerationCoordinator.cancel(event.sender.id, new Error('The review source changed.'));
 });
 
+/** @param {import('../core/types.ts').NarrativeWalkthroughUpdate} update */
+const broadcastNarrativeWalkthroughUpdate = (update) => {
+  for (const window of openWindows) {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('codiff:narrativeWalkthroughUpdated', update);
+    }
+  }
+};
+
 ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) => {
   const abortController = walkthroughGenerationCoordinator.begin(event.sender.id);
   const progressGeneration = (walkthroughProgressGenerations.get(event.sender.id) || 0) + 1;
@@ -2288,11 +2310,12 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
         assertWalkthroughHunkIdsResolve(input, state.files);
         return {
           status: 'ready',
-          walkthrough: normalizeNarrativeWalkthrough(input, state.files, {
+          walkthrough: await normalizeNarrativeWalkthrough(input, state.files, {
             agent: agent.id,
             branch: state.branch,
             context: sessionContext,
             generatedAt: state.generatedAt,
+            model: 'imported',
             root: state.root,
             source: state.source,
           }),
@@ -2348,45 +2371,82 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
                 : undefined,
             walkthroughPrompt,
           );
+    const generationRequest = await createNarrativeWalkthroughGenerationRequest(
+      state,
+      agent,
+      walkthroughContext,
+      walkthroughPrompt,
+      options?.previousWalkthrough,
+    );
     const modelCandidates = agent.getModelCandidates(walkthroughModel);
+    const resolvedReasoningEffort =
+      agent.id === 'codex'
+        ? getOpenAIModelReasoningEffort(walkthroughModel, agentOptions.reasoningEffort)
+        : agent.id === 'agy' &&
+            typeof agentOptions.reasoningEffort === 'string' &&
+            agentOptions.reasoningEffort.trim()
+          ? agentOptions.reasoningEffort.trim()
+          : undefined;
+    const agyConfiguredDefaultModel =
+      agent.id === 'agy' && walkthroughModel === DEFAULT_AGY_MODEL
+        ? readAgyConfiguredDefaultModel()
+        : '';
+    /** @type {Record<string, boolean | number | string>} */
+    const profileSettings = {};
+    if (resolvedReasoningEffort) {
+      profileSettings.reasoningEffort = resolvedReasoningEffort;
+    }
+    if (agyConfiguredDefaultModel) {
+      profileSettings.resolvedDefaultModel = agyConfiguredDefaultModel;
+    }
+    if (agent.agyExecutablePath) {
+      profileSettings.agyExecutablePath = agent.agyExecutablePath;
+    }
     const profile = {
       agent: agent.id,
       authoringVersion: NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
       modelCandidates,
+      ...(Object.keys(profileSettings).length > 0 ? { settings: profileSettings } : {}),
     };
     const cacheRequest = {
-      prompt: buildNarrativeWalkthroughPrompt(
-        state,
-        walkthroughContext,
-        agent.label,
-        walkthroughPrompt,
-      ),
+      prompt: generationRequest.prompt,
       responseSchema: narrativeWalkthroughResponseSchema,
     };
     const cacheKey = getWalkthroughGenerationCacheKey({
       profile,
       request: cacheRequest,
     });
+    let artifact = null;
+    const activeCacheKey = cacheKey;
     if (!options?.force) {
-      const input = readSharedWalkthrough(
+      const sharedInput = readSharedWalkthrough(
         sharedKey(walkthroughModel, agentOptions.reasoningEffort),
       );
-      if (input) {
+      if (sharedInput) {
         try {
-          assertWalkthroughHunkIdsResolve(input, state.files);
-          const walkthrough = normalizeNarrativeWalkthrough(input, state.files, {
+          assertWalkthroughHunkIdsResolve(sharedInput, state.files);
+          artifact = await normalizeNarrativeWalkthrough(sharedInput, state.files, {
             agent: agent.id,
             branch: state.branch,
-            generatedAt: input.generatedAt ?? state.generatedAt,
+            customInstructions: walkthroughPrompt || undefined,
+            generatedAt: sharedInput.generatedAt ?? state.generatedAt,
+            model: walkthroughModel,
             root: state.root,
             source: state.source,
           });
-          return { status: 'ready', walkthrough };
         } catch {
           // Fall back to the exact agent request cache if this document cannot be applied.
         }
       }
-      const cachedWalkthrough = readStoredWalkthrough(cacheKey);
+      const storedWalkthrough = artifact ? null : readStoredWalkthrough(cacheKey);
+      let cachedWalkthrough = null;
+      try {
+        cachedWalkthrough = storedWalkthrough
+          ? await parsePersistedWalkthrough(storedWalkthrough)
+          : null;
+      } catch {
+        // Ignore malformed cache entries and regenerate from current inputs.
+      }
       if (cachedWalkthrough) {
         reportProgress({
           completed: 1,
@@ -2395,126 +2455,218 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
           total: 1,
           units: [{ id: 'narrative', label: 'Walkthrough narrative', status: 'ready' }],
         });
-        return {
-          status: 'ready',
-          walkthrough: {
-            ...cachedWalkthrough,
-            ...(walkthroughContext ? { context: walkthroughContext } : {}),
-            agent: agent.id,
-            repo: {
-              branch: state.branch,
-              root: state.root,
+        if (cachedWalkthrough.version !== 5) {
+          return {
+            status: 'ready',
+            walkthrough: {
+              ...cachedWalkthrough,
+              ...(walkthroughContext ? { context: walkthroughContext } : {}),
+              agent: agent.id,
+              repo: { branch: state.branch, root: state.root },
+              source: state.source,
             },
-            source: state.source,
-          },
-        };
+          };
+        }
+        artifact = cachedWalkthrough;
       }
     }
 
-    let generatedModel = walkthroughModel;
+    let generatedModel = artifact?.narrative?.generationMetadata?.model ?? walkthroughModel;
     let generatedEffort = agentOptions.reasoningEffort;
     const onModelFallback = agentOptions.onModelFallback;
-    const generationRequest = createNarrativeWalkthroughGenerationRequest(
-      state,
-      agent,
-      walkthroughContext,
-      walkthroughPrompt,
-      options?.previousWalkthrough,
-    );
-    let notFoundCode;
-    const result = await runWalkthroughGenerationTasks({
-      onProgress: reportProgress,
-      reusableComponents: walkthroughGenerationCoordinator.getReusable(
-        event.sender.id,
-        cacheKey,
-        options?.force,
-      ),
-      signal: abortController.signal,
-      tasks: [
-        {
-          id: 'narrative',
-          identity: cacheKey,
-          label: 'Walkthrough narrative',
-          profile,
-          run: async ({ profile: taskProfile, semanticInput, signal }) => {
-            try {
-              reportProgress('agent-generation');
-              const invocation = await invokeWalkthroughModel({
-                agent,
-                agentOptions: {
-                  ...agentOptions,
-                  onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
-                    generatedEffort = fallbackEffort ?? generatedEffort;
-                    generatedModel = fallbackModel;
-                    await onModelFallback?.(fallbackModel, originalModel, fallbackEffort);
+    if (!artifact) {
+      let notFoundCode;
+      const result = await runWalkthroughGenerationTasks({
+        onProgress: reportProgress,
+        reusableComponents: walkthroughGenerationCoordinator.getReusable(
+          event.sender.id,
+          cacheKey,
+          options?.force,
+        ),
+        signal: abortController.signal,
+        tasks: [
+          {
+            id: 'narrative',
+            identity: cacheKey,
+            label: 'Walkthrough narrative',
+            profile,
+            run: async ({ profile: taskProfile, semanticInput, signal }) => {
+              try {
+                reportProgress('agent-generation');
+                const invocation = await invokeWalkthroughModel({
+                  agent,
+                  agentOptions: {
+                    ...agentOptions,
+                    onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
+                      generatedEffort = fallbackEffort ?? generatedEffort;
+                      generatedModel = fallbackModel;
+                      await onModelFallback?.(fallbackModel, originalModel, fallbackEffort);
+                    },
+                    onProgress: reportProgress,
                   },
-                  onProgress: reportProgress,
-                },
-                outputName: generationRequest.outputName,
-                profile: taskProfile,
-                prompt: semanticInput.prompt,
-                repoRoot: state.root,
-                schema: generationRequest.schema,
-                signal,
-                timeoutMessage: generationRequest.timeoutMessage,
-                timeoutMs: generationRequest.timeoutMs,
-              });
-              reportProgress('response-received');
-              const walkthrough = normalizeNarrativeWalkthrough(
-                parseStructuredModelResponse(invocation.response),
-                state.files,
-                {
-                  agent: agent.id,
-                  branch: state.branch,
-                  generatedAt: invocation.generationMetadata.generatedAt,
-                  root: state.root,
-                  source: state.source,
-                },
-                generationRequest.hunkIdByAlias,
-              );
-              if (walkthroughContext && !walkthrough.context) {
-                walkthrough.context = walkthroughContext;
+                  outputName: generationRequest.outputName,
+                  profile: taskProfile,
+                  prompt: semanticInput.prompt,
+                  repoRoot: state.root,
+                  schema: generationRequest.schema,
+                  signal,
+                  timeoutMessage: generationRequest.timeoutMessage,
+                  timeoutMs: generationRequest.timeoutMs,
+                });
+                reportProgress('response-received');
+                const walkthrough = await normalizeNarrativeWalkthrough(
+                  parseStructuredModelResponse(invocation.response),
+                  state.files,
+                  {
+                    agent: agent.id,
+                    branch: state.branch,
+                    customInstructions:
+                      typeof walkthroughPrompt === 'string' ? walkthroughPrompt : undefined,
+                    generatedAt: invocation.generationMetadata.generatedAt,
+                    model: invocation.generationMetadata.model,
+                    root: state.root,
+                    source: state.source,
+                  },
+                  generationRequest.hunkIdByAlias,
+                );
+                if (walkthroughContext && !walkthrough.narrative.context) {
+                  walkthrough.narrative.context = walkthroughContext;
+                }
+                return { generationMetadata: invocation.generationMetadata, output: walkthrough };
+              } catch (error) {
+                if (agent.isNotFoundError(error)) {
+                  notFoundCode = agent.notFoundCode;
+                }
+                throw error;
               }
-              return { generationMetadata: invocation.generationMetadata, output: walkthrough };
-            } catch (error) {
-              if (agent.isNotFoundError(error)) {
-                notFoundCode = agent.notFoundCode;
-              }
-              throw error;
-            }
+            },
+            semanticInput: { prompt: generationRequest.prompt },
           },
-          semanticInput: { prompt: generationRequest.prompt },
-        },
-      ],
-    });
-    walkthroughGenerationCoordinator.retain(
-      event.sender.id,
-      abortController,
-      cacheKey,
-      result.components,
-    );
-    if (result.status === 'ready') {
-      const walkthrough = result.components.find(
+        ],
+      });
+      walkthroughGenerationCoordinator.retain(
+        event.sender.id,
+        abortController,
+        cacheKey,
+        result.components,
+      );
+      if (result.status !== 'ready') {
+        return {
+          ...(notFoundCode ? { code: notFoundCode } : {}),
+          reason: result.reason,
+          status: 'unavailable',
+        };
+      }
+      const narrativeComponent = result.components.find(
         (component) => component.identity === cacheKey,
-      )?.output;
-      if (!walkthrough) {
+      );
+      artifact = narrativeComponent?.output ?? null;
+      if (!artifact) {
         throw new Error('Walkthrough generation completed without a validated narrative.');
       }
+      generatedModel = narrativeComponent?.generationMetadata.model ?? walkthroughModel;
       abortController.signal.throwIfAborted();
       try {
-        const cacheableWalkthrough = { ...walkthrough };
-        delete cacheableWalkthrough.context;
+        const cacheableWalkthrough = {
+          ...artifact,
+          narrative: { ...artifact.narrative },
+        };
+        delete cacheableWalkthrough.narrative.context;
         writeStoredWalkthrough(cacheKey, cacheableWalkthrough);
-        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), walkthrough);
+        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), artifact);
       } catch {
         // Caching is optional; a filesystem failure must not hide a generated result.
       }
-      return { status: 'ready', walkthrough };
+    }
+
+    const authoring = await loadAuthoring();
+    const assessmentModels = [
+      generatedModel,
+      ...(agent.fallbackModel && agent.fallbackModel !== generatedModel
+        ? [agent.fallbackModel]
+        : []),
+    ];
+    const assessmentProfile = authoring.createAssessmentGenerationProfile({
+      agent: agent.id,
+      modelCandidates: assessmentModels,
+      settings: { scope: 'single-diff-assessment' },
+    });
+    const assessmentPlan = buildWalkthroughAssessmentPlan({
+      artifact,
+      authoring,
+      comments: state.reviewComments ?? [],
+      profile: assessmentProfile,
+    });
+    let assessmentStorageReady = readStoredWalkthrough(activeCacheKey)?.version === 5;
+    try {
+      if (!authoring.assessmentValuesEqual(artifact, assessmentPlan.artifact)) {
+        writeStoredWalkthrough(activeCacheKey, assessmentPlan.artifact);
+      } else if (!assessmentStorageReady) {
+        writeStoredWalkthrough(activeCacheKey, artifact);
+      }
+      assessmentStorageReady = true;
+    } catch {
+      // Caching is optional; narrative publication remains successful.
+    }
+
+    const pendingAssessmentThreadIds = new Set(
+      assessmentStorageReady
+        ? assessmentPlan.tasks.map((task) => task.demand.identity.threadId)
+        : [],
+    );
+    for (const task of assessmentStorageReady ? assessmentPlan.tasks : []) {
+      void walkthroughAssessmentScheduler.schedule({
+        cacheKey: activeCacheKey,
+        demand: task.demand,
+        expectedComponent: task.expectedComponent,
+        generate: () =>
+          authoring.generateAssessmentComponent({
+            capturedContext: assessmentPlan.artifact.capturedContext,
+            demand: task.demand,
+            profile: assessmentProfile,
+            runModel: async ({ profile: runProfile, prompt }) => {
+              const invocation = await invokeWalkthroughModel({
+                agent,
+                agentOptions: getAgentOptions(agent),
+                outputName: 'walkthrough-assessment.json',
+                profile: runProfile,
+                prompt,
+                repoRoot: state.root,
+                schema: walkthroughAssessmentResponseSchema,
+                timeoutMessage: `${agent.label} assessment timed out.`,
+                timeoutMs: agent.defaultTimeoutMs,
+              });
+              return {
+                generationMetadata: invocation.generationMetadata,
+                response: parseStructuredModelResponse(invocation.response),
+              };
+            },
+          }),
+        onUpdate: (walkthrough) => {
+          pendingAssessmentThreadIds.delete(task.demand.identity.threadId);
+          broadcastNarrativeWalkthroughUpdate({
+            cacheKey: activeCacheKey,
+            pendingAssessmentThreadIds: [...pendingAssessmentThreadIds],
+            walkthrough: walkthroughContext
+              ? {
+                  ...walkthrough,
+                  narrative: { ...walkthrough.narrative, context: walkthroughContext },
+                }
+              : walkthrough,
+          });
+        },
+      });
     }
     return {
-      ...(notFoundCode ? { code: notFoundCode } : {}),
-      reason: result.reason,
-      status: 'unavailable',
+      cacheKey: activeCacheKey,
+      pendingAssessmentThreadIds: [...pendingAssessmentThreadIds],
+      status: 'ready',
+      walkthrough: walkthroughContext
+        ? {
+            ...assessmentPlan.artifact,
+            narrative: { ...assessmentPlan.artifact.narrative, context: walkthroughContext },
+          }
+        : assessmentPlan.artifact,
     };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

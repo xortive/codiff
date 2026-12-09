@@ -86,7 +86,7 @@ const createWalkthroughLaunchController = ({
 
         const state = await readRepositoryState(repositoryPath, launchOptions);
         assertWalkthroughHunkIdsResolve(input, state.files);
-        const walkthrough = normalizeNarrativeWalkthrough(input, state.files, {
+        const walkthrough = await normalizeNarrativeWalkthrough(input, state.files, {
           branch: state.branch,
           generatedAt: state.generatedAt,
           root: state.root,

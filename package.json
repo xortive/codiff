@@ -58,6 +58,7 @@
     "test:integration": "vp run build && vp run --filter '@nkzw/codiff-integration-tests' test"
   },
   "dependencies": {
+    "@nkzw/codiff-core": "workspace:*",
     "electron-squirrel-startup": "^1.0.1",
     "native-keymap": "^3.3.9",
     "node-pty": "^1.1.0",

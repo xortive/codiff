@@ -17,13 +17,31 @@ const sanitizeSharedWalkthroughSnapshot = (snapshot) => {
   let walkthrough = snapshot.walkthrough;
   if (walkthrough && typeof walkthrough === 'object') {
     const { context: _context, ...walkthroughWithoutContext } = walkthrough;
-    walkthrough = {
-      ...walkthroughWithoutContext,
-      repo:
-        walkthrough.repo && typeof walkthrough.repo === 'object'
-          ? { ...walkthrough.repo, root: REDACTED_REPOSITORY_ROOT }
-          : walkthrough.repo,
-    };
+    const sanitizeRepo = (repo) =>
+      repo && typeof repo === 'object' && 'root' in repo
+        ? { ...repo, root: REDACTED_REPOSITORY_ROOT }
+        : repo;
+    if (
+      walkthrough.version === 5 &&
+      walkthrough.narrative &&
+      typeof walkthrough.narrative === 'object'
+    ) {
+      const { context: _narrativeContext, ...narrativeWithoutContext } = walkthrough.narrative;
+      walkthrough = {
+        ...walkthroughWithoutContext,
+        narrative: {
+          ...narrativeWithoutContext,
+          ...(narrativeWithoutContext.repo
+            ? { repo: sanitizeRepo(narrativeWithoutContext.repo) }
+            : {}),
+        },
+      };
+    } else {
+      walkthrough = {
+        ...walkthroughWithoutContext,
+        repo: sanitizeRepo(walkthrough.repo),
+      };
+    }
   }
   return { ...snapshot, repository, walkthrough };
 };

@@ -6,9 +6,9 @@ import { isNativeInputTarget } from '../../lib/keyboard.ts';
 import type {
   ChangedFile,
   HistoryEntry,
-  NarrativeWalkthrough,
   ResolvedReviewSource,
   ReviewSource,
+  WalkthroughModel,
 } from '../../types.ts';
 import { Button } from './Button.tsx';
 import { DiffSummaryFooter } from './DiffSummaryFooter.tsx';
@@ -64,7 +64,7 @@ export function Sidebar({
   mode: SidebarMode;
   modes: ReadonlyArray<ReviewModeItem<SidebarMode>>;
   narrativeNavigation: NarrativeNavigation;
-  narrativeWalkthrough: NarrativeWalkthrough | null;
+  narrativeWalkthrough: WalkthroughModel | null;
   onActivatePath: (path: string) => void;
   onLoadMoreHistory: () => void;
   onModeChange: (mode: SidebarMode) => void;
