@@ -22,6 +22,7 @@ import {
 import { matchesShortcut } from '../../config/keymap.ts';
 import type { CodiffKeymap } from '../../config/types.ts';
 import type { RepositoryLoadError, ReviewComment } from '../../lib/app-types.ts';
+import type { DiffSearchFilters } from '../../lib/diff-search.ts';
 import {
   buildReviewCommentsMarkdown,
   isDraftFromEarlierRevision,
@@ -86,6 +87,63 @@ export function RepositoryChangeBanner({
       >
         <X aria-hidden className="diff-search-icon" size={15} weight="bold" />
       </button>
+    </div>
+  );
+}
+
+export type RepositoryRefreshStatus =
+  | { phase: 'complete'; updated: boolean }
+  | { phase: 'failed'; reason: string }
+  | { phase: 'refreshing' };
+
+export function RepositoryRefreshBanner({
+  onRestartWalkthrough,
+  onRetry,
+  status,
+  walkthroughStale,
+}: {
+  onRestartWalkthrough: () => void;
+  onRetry: () => void;
+  status: RepositoryRefreshStatus | null;
+  walkthroughStale: boolean;
+}) {
+  const visible = walkthroughStale || status != null;
+  const failed = status?.phase === 'failed';
+
+  return (
+    <div
+      aria-live="polite"
+      className={`repository-change-banner repository-refresh-banner${
+        walkthroughStale ? ' stale' : ''
+      }${visible ? ' visible' : ''}`}
+      role="status"
+    >
+      <span className="repository-change-banner-content">
+        {walkthroughStale ? (
+          <>
+            <strong>Walkthrough out of date.</strong>
+            <span>The reviewed code changed.</span>
+          </>
+        ) : status?.phase === 'refreshing' ? (
+          <span>Refreshing review…</span>
+        ) : status?.phase === 'complete' ? (
+          <span>{status.updated ? 'Review updated.' : 'Review is up to date.'}</span>
+        ) : failed ? (
+          <>
+            <strong>Refresh failed.</strong>
+            <span>{status.reason}</span>
+          </>
+        ) : null}
+      </span>
+      {walkthroughStale ? (
+        <button className="repository-change-reload" onClick={onRestartWalkthrough} type="button">
+          Restart generation
+        </button>
+      ) : failed ? (
+        <button className="repository-change-reload" onClick={onRetry} type="button">
+          Retry
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -162,6 +220,30 @@ export function UpdatePill({
           <X aria-hidden size={13} weight="bold" />
         </button>
       ) : null}
+    </div>
+  );
+}
+
+export function ReviewCommentsLoadBanner({
+  onRetry,
+  reason,
+}: {
+  onRetry: () => void;
+  reason: string | null;
+}) {
+  return (
+    <div
+      aria-live="polite"
+      className={`repository-change-banner${reason ? ' visible' : ''}`}
+      role="status"
+    >
+      <span className="repository-change-banner-content">
+        <strong>Review comments unavailable.</strong>
+        <span>{reason ?? ''}</span>
+      </span>
+      <button className="repository-change-reload" onClick={onRetry} type="button">
+        Retry
+      </button>
     </div>
   );
 }
@@ -292,22 +374,26 @@ export function AgentUnavailablePanel({
 
 export function DiffSearchPanel({
   activeIndex,
+  filters,
   focusRequest,
   keymap,
   matchCount,
   onChange,
   onClose,
+  onFiltersChange,
   onNext,
   onPrevious,
   query,
   visible,
 }: {
   activeIndex: number;
+  filters: DiffSearchFilters;
   focusRequest: number;
   keymap: CodiffKeymap;
   matchCount: number;
   onChange: (query: string) => void;
   onClose: () => void;
+  onFiltersChange: (filters: DiffSearchFilters) => void;
   onNext: () => void;
   onPrevious: () => void;
   query: string;
@@ -364,6 +450,26 @@ export function DiffSearchPanel({
       <span className="diff-search-count">
         {query.trim() ? (matchCount > 0 ? `${activeIndex + 1}/${matchCount}` : '0/0') : ''}
       </span>
+      <div aria-label="Search line filters" className="diff-search-filters">
+        {(
+          [
+            ['additions', 'New lines'],
+            ['deletions', 'Old lines'],
+            ['unchanged', 'Unchanged lines'],
+          ] as const
+        ).map(([key, label]) => (
+          <label key={key}>
+            <input
+              checked={filters[key]}
+              onChange={(event) =>
+                onFiltersChange({ ...filters, [key]: event.currentTarget.checked })
+              }
+              type="checkbox"
+            />
+            {label}
+          </label>
+        ))}
+      </div>
       <button
         aria-label="Previous match"
         disabled={matchCount === 0}
@@ -427,11 +533,13 @@ export function EarlierReviewDrafts({
 }
 
 export function CopyCommentsButton({
+  actionLabel,
   comments,
   files,
   reviewCommentsPrefix,
   showWhitespace,
 }: {
+  actionLabel?: string;
   comments: ReadonlyArray<ReviewComment>;
   files: ReadonlyArray<ChangedFile>;
   reviewCommentsPrefix: string;
@@ -460,16 +568,19 @@ export function CopyCommentsButton({
   return (
     <button
       aria-label={
-        pendingCommentCount === 0
+        actionLabel ??
+        (pendingCommentCount === 0
           ? 'Copy review comments as markdown, no comments yet'
           : `Copy ${pendingCommentCount} review ${
               pendingCommentCount === 1 ? 'comment' : 'comments'
-            }`
+            }`)
       }
       className={`copy-comments-button${copied ? ' copied' : ''}`}
       disabled={pendingCommentCount === 0}
       onClick={() => void copyComments()}
-      title="Copy review comments as markdown"
+      title={
+        actionLabel ? `${actionLabel} (${pendingCommentCount})` : 'Copy review comments as markdown'
+      }
       type="button"
     >
       {copied ? (
@@ -623,7 +734,7 @@ function PullRequestReviewAction({
   }
 
   const submitWithComment = useCallback(() => {
-    if (disabled || !trimmedBody) {
+    if (disabled || !onSubmitReview || !trimmedBody) {
       return;
     }
     if (saved.current && isDraftFromEarlierRevision(saved.current, reviewedHead, reviewedBase)) {
@@ -646,7 +757,7 @@ function PullRequestReviewAction({
   }, [disabled, event, onSubmitReview, reviewedHead, reviewedBase, trimmedBody]);
 
   const submitWithoutComment = useCallback(() => {
-    if (primaryDisabled) {
+    if (primaryDisabled || !onSubmitReview) {
       return;
     }
     setOpen(false);
@@ -762,7 +873,6 @@ export function PullRequestReviewButtons({
   reviewedBase,
   reviewedHead,
   reviewStatus,
-  showCommentReview = false,
 }: {
   children?: ReactNode;
   disabled: boolean;
@@ -770,7 +880,7 @@ export function PullRequestReviewButtons({
   hasPendingComments: boolean;
   onClosePullRequest?: () => void;
   onMarkPullRequestReady?: () => void;
-  onSubmitReview: (
+  onSubmitReview?: (
     event: PullRequestReviewEvent,
     body?: string,
     summary?: ReviewSummaryDraft,
@@ -778,19 +888,22 @@ export function PullRequestReviewButtons({
   reviewedBase?: string;
   reviewedHead?: string;
   reviewStatus?: PullRequestReviewStatus;
-  showCommentReview?: boolean;
 }) {
   const approveBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'APPROVE');
   const commentBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'COMMENT');
   const requestChangesBlocked = isPullRequestReviewActionDisabled(reviewStatus, 'REQUEST_CHANGES');
+  const canSubmitReview = onSubmitReview != null;
   const closeStatus = reviewStatus?.close;
   const closeVisible = onClosePullRequest && closeStatus && closeStatus.disabled !== true;
   const markReadyStatus = reviewStatus?.markReady;
   const markReadyVisible =
     onMarkPullRequestReady && markReadyStatus && markReadyStatus.disabled !== true;
-  const commentVisible = showCommentReview && !commentBlocked;
+  const commentVisible = canSubmitReview && !commentBlocked;
   const hasReviewActions =
-    commentVisible || !approveBlocked || !requestChangesBlocked || markReadyVisible || closeVisible;
+    commentVisible ||
+    (canSubmitReview && (!approveBlocked || !requestChangesBlocked)) ||
+    markReadyVisible ||
+    closeVisible;
   if (!hasReviewActions && !children) {
     return null;
   }
@@ -816,13 +929,13 @@ export function PullRequestReviewButtons({
             />
           }
           label="Comment"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'COMMENT', 'Submit review comments')}
         />
       ) : null}
-      {!approveBlocked ? (
+      {canSubmitReview && !approveBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
           draftScope={draftScope}
@@ -831,13 +944,13 @@ export function PullRequestReviewButtons({
             <Check aria-hidden className="review-submit-icon approve" size={15} weight="bold" />
           }
           label="Approve"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(reviewStatus, 'APPROVE', 'Approve review')}
         />
       ) : null}
-      {!requestChangesBlocked ? (
+      {canSubmitReview && !requestChangesBlocked ? (
         <PullRequestReviewAction
           disabled={disabled}
           draftScope={draftScope}
@@ -851,7 +964,7 @@ export function PullRequestReviewButtons({
             />
           }
           label="Request Changes"
-          onSubmitReview={onSubmitReview}
+          onSubmitReview={onSubmitReview!}
           reviewedBase={reviewedBase}
           reviewedHead={reviewedHead}
           title={getPullRequestReviewActionTitle(

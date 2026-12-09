@@ -13,6 +13,8 @@ import type {
   DiffImageContentResult,
   DiffSection,
   DiffSectionContentRequest,
+  DiffSectionsContentRequest,
+  DiffSectionsContentResult,
   GitIdentity,
   NarrativeWalkthroughRequestOptions,
   NarrativeWalkthroughResult,
@@ -22,6 +24,7 @@ import type {
   RepositoryHistory,
   RepositoryFileDocument,
   RepositoryState,
+  ResolvedReviewSource,
   ReviewAssistantRequest,
   ReviewAssistantResult,
   ReviewProgressChange,
@@ -38,8 +41,12 @@ import type {
   SharedWalkthroughSnapshot,
   ShareWalkthroughResult,
   SubmitPullRequestCommentRequest,
+  PullRequestGeneralCommentThread,
   PullRequestExistingReviewComment,
+  RevisionContentBatchRequest,
+  RevisionContentBatchResult,
   SubmitPullRequestReviewRequest,
+  SubmitPullRequestReviewResult,
   TerminalHelperStatus,
   WalkthroughCommitMessageRequest,
   WalkthroughCommitMessageResult,
@@ -55,6 +62,8 @@ declare global {
     codiff: {
       applyUpdate: () => Promise<CodiffUpdateStatus>;
       askReviewAssistant: (request: ReviewAssistantRequest) => Promise<ReviewAssistantResult>;
+      cancelDiffContentRequest: (requestId: string) => void;
+      cancelNarrativeWalkthrough: () => Promise<void>;
       changeReviewDraft?: (
         scope: string,
         id: string,
@@ -73,8 +82,6 @@ declare global {
       findDefinitions: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
       getAgentSkillStatus: () => Promise<AgentSkillStatus>;
       getConfig: () => Promise<CodiffConfig>;
-      getDiffImageContent: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
-      getDiffSectionContent: (request: DiffSectionContentRequest) => Promise<DiffSection>;
       getFeatureFlags: () => Promise<CodiffFeatureFlags>;
       getGitIdentity: () => Promise<GitIdentity>;
       getKeyboardLayout: () => Promise<NativeKeyboardLayout | null>;
@@ -84,7 +91,7 @@ declare global {
         path: string;
       }) => Promise<CodiffMarkdownDocument>;
       getNarrativeWalkthrough: (
-        source?: ReviewSource,
+        source?: ResolvedReviewSource,
         options?: NarrativeWalkthroughRequestOptions,
       ) => Promise<NarrativeWalkthroughResult>;
       getPlanReview: () => Promise<PlanReview | null>;
@@ -92,6 +99,13 @@ declare global {
       getRepositoryFile: (path: string) => Promise<RepositoryFileDocument>;
       getRepositoryHistory: (limit?: number, source?: ReviewSource) => Promise<RepositoryHistory>;
       getRepositoryState: (source?: ReviewSource) => Promise<RepositoryState>;
+      getReviewComments: (
+        source: Extract<ReviewSource, { type: 'pull-request' }>,
+        requestId?: string,
+      ) => Promise<{
+        generalComments: ReadonlyArray<PullRequestGeneralCommentThread>;
+        reviewComments: ReadonlyArray<PullRequestExistingReviewComment>;
+      }>;
       getReviewProjects: () => Promise<ReadonlyArray<ReviewProject>>;
       getTerminalHelperStatus: () => Promise<TerminalHelperStatus>;
       getUpdateStatus: () => Promise<CodiffUpdateStatus>;
@@ -132,6 +146,12 @@ declare global {
         scope: string,
         id: string,
       ) => import('./types.ts').ReviewSummaryDraft | null;
+      readRevisionContent: (
+        request: RevisionContentBatchRequest,
+      ) => Promise<RevisionContentBatchResult>;
+      reportInitialLoadMilestone: (
+        name: 'deferred-review-data-complete' | 'first-usable-review-rendered',
+      ) => void;
       resetCodeFontSize: () => Promise<void>;
       resolvePullRequestUrl: (value: string) => Promise<string>;
       saveMarkdownDocument: (
@@ -150,7 +170,9 @@ declare global {
       submitPullRequestComment: (
         request: SubmitPullRequestCommentRequest,
       ) => Promise<PullRequestExistingReviewComment>;
-      submitPullRequestReview: (request: SubmitPullRequestReviewRequest) => Promise<void>;
+      submitPullRequestReview: (
+        request: SubmitPullRequestReviewRequest,
+      ) => Promise<SubmitPullRequestReviewResult>;
       updateWalkthroughCommitMessage: (
         request: WalkthroughCommitMessageRequest,
       ) => Promise<WalkthroughCommitMessageResult>;

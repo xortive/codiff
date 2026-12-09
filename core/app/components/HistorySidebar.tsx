@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { getShortRef, getSourceKey } from '../../lib/source.ts';
-import type { HistoryEntry, ReviewSource } from '../../types.ts';
+import type { HistoryEntry, ResolvedReviewSource, ReviewSource } from '../../types.ts';
 import { Avatar } from './Avatar.tsx';
 
 const shortDate = (timestamp: number) => {
@@ -38,7 +38,7 @@ export function HistorySidebar({
   searchQuery,
   showPullRequestWorkingTree = true,
 }: {
-  currentSource: ReviewSource;
+  currentSource: ResolvedReviewSource | ReviewSource;
   entries: ReadonlyArray<HistoryEntry>;
   hasMore: boolean;
   historySource: ReviewSource | null;
@@ -54,15 +54,15 @@ export function HistorySidebar({
   const listRef = useRef<HTMLDivElement>(null);
   const rows = useMemo(() => {
     const pullRequestSource = historySource?.type === 'pull-request' ? historySource : null;
-    const branchSource: Extract<ReviewSource, { type: 'branch-diff' }> | null =
+    const branchSource: Extract<ResolvedReviewSource, { type: 'branch-diff' }> | null =
       historySource?.type === 'branch-diff'
         ? historySource
         : historySource?.type === 'branch-working-tree' &&
-            historySource.baseRef &&
-            historySource.headRef
+            historySource.baseSha &&
+            historySource.headSha
           ? {
-              baseRef: historySource.baseRef,
-              headRef: historySource.headRef,
+              baseSha: historySource.baseSha,
+              headSha: historySource.headSha,
               ref: historySource.ref,
               type: 'branch-diff',
             }
@@ -71,11 +71,11 @@ export function HistorySidebar({
       author: entry.author,
       committedAt: entry.committedAt,
       gravatarUrl: entry.gravatarUrl,
-      key: `commit:${entry.ref}`,
+      key: `commit:${entry.sha}`,
       kind: 'entry' as const,
-      ref: entry.ref,
+      ref: entry.sha,
       scope: entry.scope,
-      source: { ref: entry.ref, type: 'commit' } satisfies ReviewSource,
+      source: { ref: entry.sha, type: 'commit' } satisfies ReviewSource,
       subject: entry.subject,
     }));
     const matchesQuery = (row: (typeof commitRows)[number]) =>
@@ -161,16 +161,16 @@ export function HistorySidebar({
               committedAt: null,
               gravatarUrl: undefined,
               key: getSourceKey({
-                baseRef: branchSource.baseRef,
-                headRef: branchSource.headRef,
+                baseSha: branchSource.baseSha,
+                headSha: branchSource.headSha,
                 ref: branchSource.ref,
                 type: 'branch-working-tree',
               }),
               kind: 'entry' as const,
               ref: 'branch+',
               source: {
-                baseRef: branchSource.baseRef,
-                headRef: branchSource.headRef,
+                baseSha: branchSource.baseSha,
+                headSha: branchSource.headSha,
                 ref: branchSource.ref,
                 type: 'branch-working-tree',
               } satisfies ReviewSource,

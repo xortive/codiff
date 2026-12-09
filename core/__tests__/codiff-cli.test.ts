@@ -957,8 +957,15 @@ test('Antigravity skill opens a packaged walkthrough and waits for the packaged 
   for (const dir of ['agy', 'bin', 'config']) {
     await cp(resolve(dir), join(root, dir), { recursive: true });
   }
-  await mkdir(join(root, 'electron'));
-  for (const file of ['config.cjs', 'config-dir.cjs', 'review-source.cjs', 'update-check.cjs']) {
+  await mkdir(join(root, 'electron', 'git-state'), { recursive: true });
+  for (const file of [
+    'command-log.cjs',
+    'config.cjs',
+    'config-dir.cjs',
+    'git-state/common.cjs',
+    'review-source.cjs',
+    'update-check.cjs',
+  ]) {
     await cp(resolve('electron', file), join(root, 'electron', file));
   }
   await mkdir(join(root, 'dist'));
@@ -1750,6 +1757,7 @@ test('Pi skill launcher resolves the current session and forwards --agent pi', a
         ...logger.env,
         CODIFF_COMMAND: logger.commandPath,
         PI_HOME: join(home, '.pi'),
+        PI_SESSION_ID: '',
       },
     },
   );

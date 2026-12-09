@@ -339,6 +339,7 @@ const runAgy = async (
       const child = commandTransport.spawn(commandTransport.command, agyArgs, {
         cwd,
         env: environment,
+        signal: options.signal,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       const streamParser = createAgyStreamParser(options.onProgress);
@@ -424,7 +425,11 @@ const runAgy = async (
       await options.onModelFallback?.(model, model, '');
       return response;
     }
-    if (model === fallbackModel || !(error instanceof AgyModelUnavailableError)) {
+    if (
+      options.signal?.aborted ||
+      model === fallbackModel ||
+      !(error instanceof AgyModelUnavailableError)
+    ) {
       throw error;
     }
 

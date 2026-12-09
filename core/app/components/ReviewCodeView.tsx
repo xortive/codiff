@@ -15,6 +15,7 @@ import type {
   CodeViewOptions,
   CodeViewScrollTarget,
   DiffLineAnnotation,
+  ExpansionDirections,
   FileDiffLoadedFiles,
   FileDiffMetadata,
   LineAnnotation,
@@ -63,6 +64,7 @@ import type {
   ReviewAnnotationMetadata,
   ReviewComment,
   ReviewCommentAnnotationMetadata,
+  ReviewCommentCreation,
   ReviewIdentity,
   ReviewScrollBehavior,
   ReviewScrollTarget,
@@ -105,16 +107,31 @@ import { isGeneratedWalkthroughFile } from '../../lib/narrative-walkthrough-diff
 import {
   getCommentKey,
   getReviewCommentLineLabel,
+  getReviewCommentRendererSectionId,
   getReviewCommentsDigest,
   hasActiveTextSelection,
   isFileReviewComment,
   isInteractiveReviewEvent,
   isLineReviewComment,
+  isProviderCommentDraft,
+  isReviewDraft,
+  isShareCommentDraft,
+  isSubmittedReviewComment,
   shouldDiscardReviewCommentOnEscape,
   updateStickyHeaderState,
 } from '../../lib/review-comments.ts';
+import {
+  getReviewContextExpansionState,
+  reviewContextExpansionDigest,
+  reviewContextExpansionProjectionKey,
+  type ReviewContextExpansionState,
+} from '../../lib/review-context-expansion.ts';
 import { getReviewIdentity, isReviewIdentityViewed } from '../../lib/review-identity.ts';
 import { applySearchHighlights } from '../../lib/search-highlights.ts';
+import {
+  buildSourceDescriptionModel,
+  type SourceDescriptionAuthor,
+} from '../../lib/source-description.ts';
 import { getSourceKey } from '../../lib/source.ts';
 import type {
   ChangedFile,
@@ -129,7 +146,7 @@ import type {
   GitIdentity,
   PullRequestCodeQualityFinding,
   PullRequestExistingReviewComment,
-  ReviewAuthor,
+  ResolvedReviewSource,
   ReviewSource,
 } from '../../types.ts';
 import {
@@ -152,6 +169,15 @@ import { useCopiedState } from './useCopiedState.ts';
 
 const emptyMarkdownPreviewSectionIds = new Set<string>();
 const emptyExpandedReviewKeys = new Set<string>();
+const emptyPendingContextKeys: ReadonlySet<string> = new Set();
+const reviewContextExpansionByProjection = new Map<string, ReviewContextExpansionState>();
+type ContextExpansionInstance = {
+  expandHunk: (
+    hunkIndex: number,
+    direction: ExpansionDirections,
+    expansionLineCountOverride?: number,
+  ) => void;
+};
 let markdownPreviewModule: Promise<typeof import('./MarkdownPreviewDocument.tsx')> | undefined;
 const loadMarkdownPreview = () =>
   (markdownPreviewModule ??= import('./MarkdownPreviewDocument.tsx'));
@@ -296,7 +322,7 @@ function CodeViewHeader({
     walkthroughNote,
   } = meta;
   const canOpenFile = file.status !== 'deleted';
-  const canLoadSection = shouldLoadDiffSectionContents(section);
+  const canLoadSection = onLoadSection != null && shouldLoadDiffSectionContents(section);
   const directoryEnd = file.path.lastIndexOf('/') + 1;
 
   return (
@@ -337,7 +363,7 @@ function CodeViewHeader({
               <span className="codiff-file-name">{file.path.slice(directoryEnd)}</span>
             </span>
             <CopyFilePathButton path={file.path} />
-            {!readOnly && onOpenFile ? (
+            {onOpenFile ? (
               <button
                 aria-label={`Open ${file.path} in editor`}
                 className="codiff-open-file-button"
@@ -474,12 +500,15 @@ const agentIconUrl = (agentId: CodiffAgentBackend) => {
 };
 
 const canAskCodexForComment = (comment: ReviewComment) =>
-  !comment.isReadOnly && comment.body.trim().length > 0 && comment.codexReply?.status !== 'loading';
+  isReviewDraft(comment) &&
+  comment.body.trim().length > 0 &&
+  comment.codexReply?.status !== 'loading';
 
 const canSubmitComment = (comment: ReviewComment) =>
-  !comment.isReadOnly &&
+  (isProviderCommentDraft(comment) || isShareCommentDraft(comment)) &&
   comment.body.trim().length > 0 &&
-  comment.remoteSubmit?.status !== 'submitting';
+  comment.remoteSubmit?.status !== 'submitting' &&
+  comment.remoteSubmit?.status !== 'outcome-unknown';
 
 const withCommentBody = (comment: ReviewComment, body: string): ReviewComment =>
   comment.body === body ? comment : { ...comment, body };
@@ -601,27 +630,6 @@ function MarkdownPreview({
   );
 }
 
-const getPullRequestDescriptionLabel = (source: Extract<ReviewSource, { type: 'pull-request' }>) =>
-  source.provider === 'github'
-    ? 'PR description'
-    : source.provider === 'gitlab'
-      ? 'MR description'
-      : 'Description';
-type SourceDescriptionAuthor = {
-  avatarUrl?: string;
-  displayName: string;
-  title?: string;
-};
-const getPullRequestDescriptionAuthor = (author: ReviewAuthor): SourceDescriptionAuthor => ({
-  avatarUrl: author.avatarUrl,
-  displayName: author.name || `@${author.login}`,
-  title: `@${author.login}`,
-});
-const getCommitDescriptionAuthor = (author: CommitMetadata['author']): SourceDescriptionAuthor => ({
-  avatarUrl: author.gravatarUrl,
-  displayName: author.name || author.email || 'Unknown author',
-  title: author.email || undefined,
-});
 const htmlCommentPattern = /<!--[\s\S]*?-->/g;
 const stripHtmlComments = (value: string) => value.replaceAll(htmlCommentPattern, '');
 type PullRequestSource = Extract<ReviewSource, { type: 'pull-request' }>;
@@ -1051,65 +1059,99 @@ function SourceDescriptionBody({
 
 export function PullRequestSourceDescription({
   actions,
+  collapsed,
   descriptionAssetUrls,
   footer,
+  footerAside,
   keymap,
+  onCollapsedChange,
   onUpdateDescription,
   onUpdateTitle,
   onUploadDescriptionAsset,
   source,
 }: {
   actions?: ReactNode;
+  collapsed?: boolean;
   descriptionAssetUrls?: Readonly<Record<string, string>>;
   footer?: ReactNode;
+  footerAside?: ReactNode;
   keymap?: CodiffKeymap;
+  onCollapsedChange?: (collapsed: boolean) => void;
   onUpdateDescription?: (body: string) => Promise<void> | void;
   onUpdateTitle?: (title: string) => Promise<void> | void;
   onUploadDescriptionAsset?: (file: File) => Promise<string> | string;
   source: PullRequestSource;
 }) {
-  const sourceDescription = source.description?.trimEnd() ?? '';
-  const sourceTitle = source.title?.trim() ?? '';
-  const sourceDescriptionHasBody = sourceDescription.length > 0;
-  const sourceAuthor = source.author ? getPullRequestDescriptionAuthor(source.author) : undefined;
-  const canEditDescription = source.canEditDescription === true && onUpdateDescription != null;
-  const canEditTitle =
-    (source.canEditTitle === true || source.canEditDescription === true) && onUpdateTitle != null;
-  const [collapsed, setCollapsed] = useState(false);
-
-  if (!sourceDescription && !sourceTitle) {
+  const model = buildSourceDescriptionModel({ commitMetadata: null, source });
+  const [collapseState, setCollapseState] = useState(() => ({
+    collapsed: model?.defaultCollapsed ?? false,
+    identity: model?.identity ?? '',
+  }));
+  if (!model) {
     return null;
   }
-
-  const isCollapsed = (!sourceDescriptionHasBody && !canEditDescription) || collapsed;
-  const layoutKey = `source-description-panel:${source.provider ?? ''}:${source.url}:${sourceTitle}:${sourceDescription}:${source.author?.login ?? ''}:${source.author?.avatarUrl ?? ''}:${isCollapsed ? 'collapsed' : 'open'}`;
+  const canEditDescription = model.allowsBodyEdit && onUpdateDescription != null;
+  const canEditTitle = model.allowsTitleEdit && onUpdateTitle != null;
+  const uncontrolledCollapsed =
+    collapseState.identity === model.identity ? collapseState.collapsed : model.defaultCollapsed;
+  const isCollapsed = collapsed ?? uncontrolledCollapsed;
+  const toggleCollapsed = () => {
+    const next = !isCollapsed;
+    if (onCollapsedChange) {
+      onCollapsedChange(next);
+    } else {
+      setCollapseState({ collapsed: next, identity: model.identity });
+    }
+  };
+  const layoutKey = `${model.identity}:${model.title}:${model.body}:${model.author?.displayName ?? ''}:${model.author?.avatarUrl ?? ''}:${isCollapsed ? 'collapsed' : 'open'}`;
+  const sourceDescriptionContent = (
+    <SourceDescriptionBody
+      author={model.author}
+      canEdit={canEditDescription}
+      description={model.body}
+      descriptionAssetUrls={descriptionAssetUrls}
+      keymap={keymap}
+      layoutKey={layoutKey}
+      onLayoutReady={() => {}}
+      onUpdateDescription={onUpdateDescription}
+      onUploadDescriptionAsset={onUploadDescriptionAsset}
+    />
+  );
+  const overviewAside =
+    footer || footerAside ? (
+      <aside className="codiff-source-description-overview-aside">
+        {footer}
+        {footerAside}
+      </aside>
+    ) : null;
 
   return (
     <div className="codiff-source-description-panel">
       <SourceDescriptionHeader
         actions={actions}
-        canCollapse={sourceDescriptionHasBody || canEditDescription}
+        canCollapse={model.body.length > 0 || canEditDescription}
         canEditTitle={canEditTitle}
         isCollapsed={isCollapsed}
-        label={getPullRequestDescriptionLabel(source)}
-        onToggleCollapsed={() => setCollapsed((current) => !current)}
+        label={model.label}
+        onToggleCollapsed={toggleCollapsed}
         onUpdateTitle={onUpdateTitle}
-        title={sourceTitle}
+        title={model.title}
       />
       {!isCollapsed ? (
         <div className="codiff-source-description-panel-body">
-          <SourceDescriptionBody
-            author={sourceAuthor}
-            canEdit={canEditDescription}
-            description={sourceDescription}
-            descriptionAssetUrls={descriptionAssetUrls}
-            keymap={keymap}
-            layoutKey={layoutKey}
-            onLayoutReady={() => {}}
-            onUpdateDescription={onUpdateDescription}
-            onUploadDescriptionAsset={onUploadDescriptionAsset}
-          />
-          {footer ? <div className="codiff-source-description-footer">{footer}</div> : null}
+          {overviewAside ? (
+            <div className="codiff-source-description-overview">
+              <div className="codiff-source-description-overview-main">
+                {sourceDescriptionContent}
+              </div>
+              {overviewAside}
+            </div>
+          ) : (
+            <>
+              {sourceDescriptionContent}
+              {footer ? <div className="codiff-source-description-footer">{footer}</div> : null}
+            </>
+          )}
         </div>
       ) : null}
     </div>
@@ -1123,19 +1165,17 @@ function ImageDiffPreview({
   loadImageContent,
   onLayoutReady,
   section,
-  source,
 }: {
   file: ChangedFile;
-  loadImageContent: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
+  loadImageContent: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
   onLayoutReady: (sectionId: string) => void;
   section: DiffSection;
-  source: ReviewSource;
 }) {
   const loadingResult: DiffImageContentResult = {
     reason: 'Loading image...',
     status: 'unavailable',
   };
-  const requestKey = `${file.fingerprint}:${section.id}:${JSON.stringify(source)}`;
+  const requestKey = `${file.fingerprint}:${section.id}`;
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
   const [mode, setMode] = useState<ImagePreviewMode>('slider');
   const sliderStageRef = useRef<HTMLDivElement>(null);
@@ -1207,11 +1247,7 @@ function ImageDiffPreview({
     let canceled = false;
     const activeRequestKey = requestKey;
 
-    loadImageContent({
-      kind: section.kind,
-      path: file.path,
-      source,
-    })
+    loadImageContent(file, section)
       .then((nextResult) => {
         if (!canceled) {
           setLoadState({
@@ -1235,7 +1271,7 @@ function ImageDiffPreview({
     return () => {
       canceled = true;
     };
-  }, [file.path, loadImageContent, requestKey, section.kind, source]);
+  }, [file, loadImageContent, requestKey, section]);
 
   useEffect(() => {
     onLayoutReady(section.id);
@@ -1400,7 +1436,7 @@ function ReviewCommentEditor({
   focusEditorRef: (node: MarkdownEditorHandle | null) => void;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -1520,7 +1556,7 @@ function ReviewCommentEditor({
             draft,
           },
     );
-    if (!comment.isReadOnly && draft !== comment.body) {
+    if (isReviewDraft(comment) && draft !== comment.body) {
       onUpdateComment(comment.id, draft);
     }
     return withCommentBody(comment, draft);
@@ -1541,9 +1577,9 @@ function ReviewCommentEditor({
   const handleAskCodex = useCallback(() => {
     const flushed = flushDraft();
     if (onAskCodex && canAskCodexForComment(flushed)) {
-      onAskCodex(comment.id);
+      onAskCodex(flushed);
     }
-  }, [comment.id, flushDraft, onAskCodex]);
+  }, [flushDraft, onAskCodex]);
 
   const handleSubmitComment = useCallback(() => {
     const flushed = flushDraft();
@@ -1718,7 +1754,7 @@ function ReviewCommentEditor({
   );
   return (
     <Fragment>
-      <div className="review-comment">
+      <div className="review-comment" data-review-comment-id={comment.id}>
         {comment.author ? (
           <ReviewAvatar author={comment.author} />
         ) : (
@@ -1727,7 +1763,8 @@ function ReviewCommentEditor({
         <div className="review-comment-body">
           <div
             className={`review-comment-header${
-              (supportsReviewCommentActions && !comment.isReadOnly) ||
+              (supportsReviewCommentActions &&
+                (isProviderCommentDraft(comment) || isShareCommentDraft(comment))) ||
               canEditExistingComment ||
               comment.canDelete ||
               editingExistingComment
@@ -1735,7 +1772,28 @@ function ReviewCommentEditor({
                 : ''
             }${comment.isReadOnly ? ' read-only' : ''}`}
           >
-            <strong>{displayName}</strong>
+            {comment.author?.url ? (
+              <a href={comment.author.url} rel="noreferrer" target="_blank">
+                <strong>{displayName}</strong>
+              </a>
+            ) : (
+              <strong>{displayName}</strong>
+            )}
+            {comment.submittedAt ? (
+              <time dateTime={comment.submittedAt}>{comment.submittedAt}</time>
+            ) : null}
+            {comment.url ? (
+              <a
+                aria-label="Open review comment on provider"
+                className="review-comment-permalink"
+                href={comment.url}
+                rel="noreferrer"
+                target="_blank"
+              >
+                View comment
+                <ArrowSquareOut aria-hidden size={12} />
+              </a>
+            ) : null}
             {editingExistingComment ? (
               <span className="general-comment-edit-actions">
                 <button
@@ -1777,7 +1835,7 @@ function ReviewCommentEditor({
                 <X aria-hidden className="review-comment-delete-icon" size={14} weight="bold" />
               </button>
             ) : null}
-            {!comment.isReadOnly && onAskCodex ? (
+            {isReviewDraft(comment) && onAskCodex ? (
               <button
                 className="review-comment-action"
                 disabled={!canAskCodex}
@@ -1799,7 +1857,8 @@ function ReviewCommentEditor({
                 Ask
               </button>
             ) : null}
-            {supportsReviewCommentActions && !comment.isReadOnly ? (
+            {supportsReviewCommentActions &&
+            (isProviderCommentDraft(comment) || isShareCommentDraft(comment)) ? (
               <button
                 className="review-comment-action"
                 disabled={!commentCanSubmit}
@@ -1815,10 +1874,14 @@ function ReviewCommentEditor({
                   size={14}
                   weight="bold"
                 />
-                {comment.remoteSubmit?.status === 'submitting' ? 'Sending' : 'Comment'}
+                {comment.remoteSubmit?.status === 'submitting'
+                  ? 'Sending'
+                  : comment.remoteSubmit?.status === 'outcome-unknown'
+                    ? 'Refresh required'
+                    : 'Comment'}
               </button>
             ) : null}
-            {!comment.isReadOnly ? (
+            {isReviewDraft(comment) ? (
               <button
                 aria-label="Delete comment"
                 className="review-comment-delete"
@@ -1912,7 +1975,8 @@ function ReviewCommentEditor({
               />
             </Suspense>
           )}
-          {comment.remoteSubmit?.status === 'error' ? (
+          {comment.remoteSubmit?.status === 'error' ||
+          comment.remoteSubmit?.status === 'outcome-unknown' ? (
             <div className="review-comment-error">{comment.remoteSubmit.error}</div>
           ) : null}
         </div>
@@ -2005,7 +2069,7 @@ function ReviewCommentThreadGroup({
   focusEditorRef: (node: MarkdownEditorHandle | null) => void;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -2041,8 +2105,8 @@ function ReviewCommentThreadGroup({
   const canReplyToThread =
     supportsReviewCommentActions &&
     threadId != null &&
-    comments.some((comment) => comment.isReadOnly) &&
-    !comments.some((comment) => !comment.isReadOnly) &&
+    comments.some(isSubmittedReviewComment) &&
+    !comments.some(isProviderCommentDraft) &&
     !comments.some((comment) => comment.canReplyThread === false) &&
     !effectiveThreadResolved &&
     !resolving;
@@ -2056,7 +2120,7 @@ function ReviewCommentThreadGroup({
     onReplyToThread(threadId, lastComment);
   }, [lastComment, onReplyToThread, threadId]);
 
-  const handleResolve = useCallback(() => {
+  const handleResolve = () => {
     if (!threadId || resolving) {
       return;
     }
@@ -2073,7 +2137,7 @@ function ReviewCommentThreadGroup({
           threadId,
         });
       });
-  }, [effectiveThreadResolved, onResolveThread, resolving, threadId, threadResolved]);
+  };
 
   const threadContent = (
     <>
@@ -2147,6 +2211,110 @@ function ReviewCommentThreadGroup({
   );
 }
 
+export function ReviewCommentThreadList({
+  agentId,
+  agentLabel,
+  comments,
+  focusCommentId,
+  focusCommentRequest,
+  identity,
+  keymap,
+  onAskCodex,
+  onCommentDraftChange,
+  onCreateReply,
+  onDeleteComment,
+  onResolveThread,
+  onSaveCommentEdit,
+  onSubmitComment,
+  onUpdateComment,
+  supportsReviewCommentActions,
+}: {
+  agentId: CodiffAgentBackend;
+  agentLabel: string;
+  comments: ReadonlyArray<ReviewComment>;
+  focusCommentId: string | null;
+  focusCommentRequest: number;
+  identity: GitIdentity | null;
+  keymap: CodiffKeymap;
+  onAskCodex?: (comment: ReviewComment) => void;
+  onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
+  onCreateReply: (threadId: string, comment: ReviewComment) => void;
+  onDeleteComment: (commentId: string) => void;
+  onResolveThread?: (threadId: string, resolved: boolean) => Promise<void> | void;
+  onSaveCommentEdit: (commentId: string, body: string) => Promise<void> | void;
+  onSubmitComment: (commentId: string) => void;
+  onUpdateComment: (commentId: string, body: string) => void;
+  supportsReviewCommentActions: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const focusEditorRef = useRef<MarkdownEditorHandle | null>(null);
+  const setFocusEditorRef = useCallback((editor: MarkdownEditorHandle | null) => {
+    focusEditorRef.current = editor;
+  }, []);
+
+  useEffect(() => {
+    if (!focusCommentId) {
+      return;
+    }
+    const element = [
+      ...(containerRef.current?.querySelectorAll<HTMLElement>('[data-review-comment-id]') ?? []),
+    ].find((candidate) => candidate.dataset.reviewCommentId === focusCommentId);
+    element?.scrollIntoView?.({ block: 'center' });
+    focusEditorRef.current?.focus({ preventScroll: true });
+  }, [focusCommentId, focusCommentRequest]);
+
+  return (
+    <div className="missing-review-comment-list" ref={containerRef}>
+      {groupReviewCommentsByThread(comments).map((group) => {
+        const root = group.comments[0]!;
+        return (
+          <section className="missing-review-comment-thread" key={group.key}>
+            <header className="missing-review-comment-location">
+              <strong>{root.filePath}</strong>
+              <span>{getReviewCommentLineLabel(root)}</span>
+              {root.isOutdated ? <span>Outdated</span> : null}
+              <span>Code region unavailable</span>
+            </header>
+            <ReviewCommentThreadGroup
+              agentId={agentId}
+              agentLabel={agentLabel}
+              comments={group.comments}
+              focusCommentId={focusCommentId}
+              focusCommentRequest={focusCommentRequest}
+              focusEditorRef={setFocusEditorRef}
+              identity={identity}
+              keymap={keymap}
+              onAskCodex={onAskCodex}
+              onCommentBlur={(comment, body) => {
+                onCommentDraftChange?.(null);
+                if (!isReviewDraft(comment)) {
+                  return;
+                }
+                if (body.trim()) {
+                  onUpdateComment(comment.id, body);
+                } else {
+                  onDeleteComment(comment.id);
+                }
+              }}
+              onCommentDraftChange={onCommentDraftChange}
+              onCommentFocus={(comment) =>
+                onCommentDraftChange?.({ body: comment.body, id: comment.id })
+              }
+              onDeleteComment={onDeleteComment}
+              onReplyToThread={onCreateReply}
+              onResolveThread={onResolveThread}
+              onSaveCommentEdit={onSaveCommentEdit}
+              onSubmitComment={onSubmitComment}
+              onUpdateComment={onUpdateComment}
+              supportsReviewCommentActions={supportsReviewCommentActions}
+            />
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 function ReviewAnnotation({
   agentId,
   agentLabel,
@@ -2177,7 +2345,7 @@ function ReviewAnnotation({
   focusCommentRequest: number;
   identity: GitIdentity | null;
   keymap: CodiffKeymap;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentBlur: (comment: ReviewComment, body: string, flushDraft: () => void) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
   onCommentFocus: (comment: ReviewComment) => void;
@@ -2202,8 +2370,14 @@ function ReviewAnnotation({
     focusCommentId != null && annotationComments.some((comment) => comment.id === focusCommentId);
 
   useEffect(() => {
-    if (hasFocusedComment) {
-      focusEditorRef.current?.focus();
+    if (!hasFocusedComment) {
+      return;
+    }
+    threadRef.current?.scrollIntoView?.({ block: 'center' });
+    if (focusEditorRef.current) {
+      focusEditorRef.current.focus();
+    } else {
+      threadRef.current?.focus({ preventScroll: true });
     }
   }, [focusCommentId, focusCommentRequest, hasFocusedComment]);
 
@@ -2232,7 +2406,7 @@ function ReviewAnnotation({
   const commentGroups = groupReviewCommentsByThread(annotationComments);
 
   return (
-    <div className="review-comment-thread" ref={threadRef}>
+    <div className="review-comment-thread" ref={threadRef} tabIndex={-1}>
       {commentGroups.map((group) => (
         <ReviewCommentThreadGroup
           agentId={agentId}
@@ -2356,6 +2530,22 @@ const createFileReviewBlocks = (
     id: `file:${file.path}`,
   }));
 
+const getReviewCodeProjectionKey = (
+  blocks: ReadonlyArray<ReviewDiffBlock> | undefined,
+  files: ReadonlyArray<ChangedFile>,
+  showWhitespace: boolean,
+) => {
+  const projectedFiles = (blocks ?? createFileReviewBlocks(files))
+    .map((block) => block.file)
+    .filter((file): file is ChangedFile => file != null)
+    .map((file) => ({
+      fingerprint: file.fingerprint,
+      path: file.path,
+      sections: file.sections.map((section) => section.id),
+    }));
+  return JSON.stringify({ files: projectedFiles, showWhitespace });
+};
+
 const getBlockItemId = (block: FileReviewDiffBlock, section: DiffSection) =>
   block.itemIdPrefix ? `${block.itemIdPrefix}:${getItemId(section)}` : getItemId(section);
 
@@ -2423,11 +2613,15 @@ const dedupeReviewComments = (
 const groupReviewCommentsBySection = (comments: ReadonlyArray<ReviewComment>) => {
   const map = new Map<string, Array<ReviewComment>>();
   for (const comment of comments) {
-    const list = map.get(comment.sectionId);
+    const sectionId = getReviewCommentRendererSectionId(comment);
+    if (!sectionId) {
+      continue;
+    }
+    const list = map.get(sectionId);
     if (list) {
       list.push(comment);
     } else {
-      map.set(comment.sectionId, [comment]);
+      map.set(sectionId, [comment]);
     }
   }
   return map;
@@ -2594,6 +2788,23 @@ const getHunkSelectionRange = (
 const isSameSelection = (a: SelectedLineRange, b: SelectedLineRange) =>
   a.start === b.start && a.end === b.end && a.side === b.side;
 
+const isReviewContextCandidate = (section: DiffSection) =>
+  section.summary?.canLoad !== false &&
+  section.loadState !== 'error' &&
+  !section.binary &&
+  section.patch.trim().length > 0 &&
+  section.oldFile == null &&
+  section.newFile == null;
+
+const disableNonLoadablePartialDiff = (
+  fileDiff: FileDiffMetadata,
+  section: DiffSection,
+): FileDiffMetadata =>
+  fileDiff.isPartial &&
+  (section.summary?.canLoad === false || section.loadState === 'error' || section.binary)
+    ? { ...fileDiff, isPartial: false }
+    : fileDiff;
+
 export function ReviewCodeView({
   activeSearchMatch,
   agentId,
@@ -2639,6 +2850,7 @@ export function ReviewCodeView({
   onResolveThread = noopResolveThread,
   onSaveCommentEdit,
   onSelectPathFromScroll,
+  onSourceDescriptionCollapsedChange,
   onSubmitComment,
   onToggleCollapsed,
   onToggleViewed,
@@ -2647,6 +2859,8 @@ export function ReviewCodeView({
   onUpdateSourceTitle,
   onUploadSourceDescriptionAsset,
   renderMarkdownAs = 'preview',
+  resolveImage,
+  resolveSectionContents,
   reviewIdentityByPath,
   scrollTarget,
   searchQuery,
@@ -2656,7 +2870,9 @@ export function ReviewCodeView({
   source,
   sourceDescriptionActions,
   sourceDescriptionAssetUrls,
+  sourceDescriptionCollapsed: controlledSourceDescriptionCollapsed,
   sourceDescriptionFooter,
+  sourceDescriptionFooterAside,
   supportsReviewCommentActions,
   theme = 'system',
   viewed,
@@ -2692,9 +2908,9 @@ export function ReviewCodeView({
   keymap: CodiffKeymap;
   loadingSectionIds: ReadonlySet<string>;
   onActiveBlockChange?: (blockId: string) => void;
-  onAskCodex?: (commentId: string) => void;
+  onAskCodex?: (comment: ReviewComment) => void;
   onCommentDraftChange?: (comment: Pick<ReviewComment, 'body' | 'id'> | null) => void;
-  onCreateComment: (comment: Omit<ReviewComment, 'body' | 'id'>) => void;
+  onCreateComment: (comment: ReviewCommentCreation) => void;
   onDeleteComment: (commentId: string) => void;
   onFindDefinitions?: (request: DefinitionSearchRequest) => Promise<DefinitionSearchResult>;
   onLoadImageContent?: (request: DiffImageContentRequest) => Promise<DiffImageContentResult>;
@@ -2707,6 +2923,7 @@ export function ReviewCodeView({
   onResolveThread?: (threadId: string, resolved: boolean) => Promise<void> | void;
   onSaveCommentEdit: (commentId: string, body: string) => Promise<void> | void;
   onSelectPathFromScroll: (viewer: CodeViewInstance) => void;
+  onSourceDescriptionCollapsedChange?: (collapsed: boolean) => void;
   onSubmitComment: (commentId: string) => void;
   onToggleCollapsed: (file: ChangedFile, isCollapsed: boolean, reviewKey: string) => void;
   onToggleViewed: (file: ChangedFile, isViewed: boolean, reviewIdentity: ReviewIdentity) => void;
@@ -2715,16 +2932,23 @@ export function ReviewCodeView({
   onUpdateSourceTitle?: (title: string) => Promise<void> | void;
   onUploadSourceDescriptionAsset?: (file: File) => Promise<string> | string;
   renderMarkdownAs?: CodiffPreferences['renderMarkdownAs'];
+  resolveImage?: (file: ChangedFile, section: DiffSection) => Promise<DiffImageContentResult>;
+  resolveSectionContents?: (
+    file: ChangedFile,
+    section: DiffSection,
+  ) => Promise<FileDiffLoadedFiles>;
   reviewIdentityByPath?: ReadonlyMap<string, ReviewIdentity>;
   scrollTarget: ReviewScrollTarget | null;
   searchQuery: string;
   selectedPath: string | null;
   showSourceDescription?: boolean;
   showWhitespace: boolean;
-  source: ReviewSource;
+  source: ResolvedReviewSource;
   sourceDescriptionActions?: ReactNode;
   sourceDescriptionAssetUrls?: Readonly<Record<string, string>>;
+  sourceDescriptionCollapsed?: boolean;
   sourceDescriptionFooter?: ReactNode;
+  sourceDescriptionFooterAside?: ReactNode;
   supportsReviewCommentActions: boolean;
   theme?: CodiffPreferences['theme'];
   viewed: Record<string, string>;
@@ -2824,62 +3048,69 @@ export function ReviewCodeView({
     setDefinitionLookup(null);
   }
   const selectedLinesRef = useRef<CodeViewLineSelection | null>(null);
-  const commitMessageMetadata = source.type === 'commit' ? commitMetadata : null;
-  const shouldShowCommitMessage = commitMessageMetadata != null;
-  const shouldShowSourceDescription = showSourceDescription && source.type === 'pull-request';
-  const sourceDescription = shouldShowCommitMessage
-    ? commitMessageMetadata.body.trim()
-    : shouldShowSourceDescription
-      ? (source.description?.trimEnd() ?? '')
-      : '';
-  const sourceDescriptionHasBody = sourceDescription.length > 0;
-  const sourceDescriptionHasContent = sourceDescriptionHasBody || shouldShowCommitMessage;
+  const sourceDescriptionModel = buildSourceDescriptionModel({
+    commitMetadata,
+    showPullRequestDescription: showSourceDescription,
+    source,
+  });
+  const shouldShowCommitMessage = sourceDescriptionModel?.kind === 'commit';
+  const sourceDescription = sourceDescriptionModel?.body ?? '';
+  const sourceDescriptionHasContent = sourceDescriptionModel != null;
   const canEditSourceDescription =
-    shouldShowSourceDescription &&
-    source.canEditDescription === true &&
+    sourceDescriptionModel?.kind === 'pull-request' &&
+    sourceDescriptionModel.allowsBodyEdit &&
     onUpdateSourceDescription != null;
   const canEditSourceTitle =
-    shouldShowSourceDescription &&
-    (source.canEditTitle === true || source.canEditDescription === true) &&
+    sourceDescriptionModel?.kind === 'pull-request' &&
+    sourceDescriptionModel.allowsTitleEdit &&
     onUpdateSourceTitle != null;
-  const sourceAuthor = shouldShowCommitMessage
-    ? getCommitDescriptionAuthor(commitMessageMetadata.author)
-    : shouldShowSourceDescription && source.author
-      ? getPullRequestDescriptionAuthor(source.author)
-      : undefined;
-  const sourceTitle = shouldShowCommitMessage
-    ? commitMessageMetadata.subject.trim() || commitMessageMetadata.shortRef
-    : shouldShowSourceDescription
-      ? (source.title?.trim() ?? '')
-      : '';
-  const sourceDescriptionItemId =
-    shouldShowCommitMessage && source.type === 'commit'
-      ? `commit-message:${source.ref}`
-      : shouldShowSourceDescription && (sourceDescription || sourceTitle)
-        ? `source-description:${source.provider ?? ''}:${source.url}`
-        : null;
-  const sourceDescriptionLabel = shouldShowCommitMessage
-    ? 'Commit'
-    : source.type === 'pull-request'
-      ? getPullRequestDescriptionLabel(source)
-      : '';
-  const sourceDescriptionAriaLabel = shouldShowCommitMessage
-    ? 'Preview commit message'
-    : 'Preview source description';
-  const [collapsedSourceDescriptionItemId, setCollapsedSourceDescriptionItemId] = useState<
-    string | null
-  >(null);
+  const sourceAuthor = sourceDescriptionModel?.author;
+  const sourceTitle = sourceDescriptionModel?.title ?? '';
+  const sourceDescriptionItemId = sourceDescriptionModel?.identity ?? null;
+  const sourceDescriptionLabel = sourceDescriptionModel?.label ?? '';
+  const sourceDescriptionAriaLabel = sourceDescriptionModel?.ariaLabel ?? '';
+  const [sourceDescriptionCollapseState, setSourceDescriptionCollapseState] = useState(() => ({
+    collapsed: sourceDescriptionModel?.defaultCollapsed ?? false,
+    identity: sourceDescriptionModel?.identity ?? '',
+  }));
+  const uncontrolledSourceDescriptionCollapsed = sourceDescriptionModel
+    ? sourceDescriptionCollapseState.identity === sourceDescriptionModel.identity
+      ? sourceDescriptionCollapseState.collapsed
+      : sourceDescriptionModel.defaultCollapsed
+    : true;
   const sourceDescriptionCollapsed =
-    (!sourceDescriptionHasContent && !canEditSourceDescription) ||
-    collapsedSourceDescriptionItemId === sourceDescriptionItemId;
+    controlledSourceDescriptionCollapsed ?? uncontrolledSourceDescriptionCollapsed;
   const toggleSourceDescriptionCollapsed = useCallback(() => {
-    setCollapsedSourceDescriptionItemId((current) =>
-      current === sourceDescriptionItemId ? null : sourceDescriptionItemId,
-    );
-  }, [sourceDescriptionItemId]);
+    if (!sourceDescriptionModel) {
+      return;
+    }
+    const next = !sourceDescriptionCollapsed;
+    if (onSourceDescriptionCollapsedChange) {
+      onSourceDescriptionCollapsedChange(next);
+    } else {
+      setSourceDescriptionCollapseState({
+        collapsed: next,
+        identity: sourceDescriptionModel.identity,
+      });
+    }
+  }, [onSourceDescriptionCollapsedChange, sourceDescriptionCollapsed, sourceDescriptionModel]);
   const stickyHeaderFrameRef = useRef<number | null>(null);
 
   const reviewBlocks = useMemo(() => blocks ?? createFileReviewBlocks(files), [blocks, files]);
+  const codeProjectionKey = useMemo(
+    () => getReviewCodeProjectionKey(blocks, files, showWhitespace),
+    [blocks, files, showWhitespace],
+  );
+  const codeViewContainerRef = useRef<HTMLDivElement>(null);
+  const appliedExpansionDigestByInstanceRef = useRef(new WeakMap<object, string>());
+  const [pendingContextHydration, setPendingContextHydration] = useState<{
+    keys: ReadonlySet<string>;
+    projectionKey: string;
+  }>(() => ({ keys: new Set(), projectionKey: codeProjectionKey }));
+  const pendingContextHydrationKeys =
+    pendingContextHydration.projectionKey === codeProjectionKey
+      ? pendingContextHydration.keys
+      : emptyPendingContextKeys;
   const commentLookup = useMemo(() => {
     const map = new Map<string, ReviewComment>();
     for (const comment of comments) {
@@ -2990,7 +3221,8 @@ export function ReviewCodeView({
       const walkthroughNote = getBlockWalkthroughNote(block, walkthroughNotes);
       const blockCommentsBySection = groupReviewCommentsBySection(block.comments ?? []);
 
-      for (const [index, { fileDiff, section }] of sections.entries()) {
+      for (const [index, { fileDiff: parsedFileDiff, section }] of sections.entries()) {
+        const fileDiff = disableNonLoadablePartialDiff(parsedFileDiff, section);
         const baseItemId = getItemId(section);
         const id = getBlockItemId(block, section);
         nextItemBlockId.set(id, block.id);
@@ -2998,8 +3230,7 @@ export function ReviewCodeView({
         searchTargets.push({ fileDiff, itemId: id, path: file.path });
         nextSearchTargetsByBaseItemId.set(baseItemId, searchTargets);
         const markdownPreview = getMarkdownPreviewContents(file, section, fileDiff);
-        const canRenderImage =
-          onLoadImageContent != null && canRenderImagePreview(file.path, section);
+        const canRenderImage = resolveImage != null && canRenderImagePreview(file.path, section);
         const canRenderMarkdown = markdownPreview != null;
         const canEditMarkdown =
           canRenderMarkdown &&
@@ -3222,8 +3453,8 @@ export function ReviewCodeView({
     markdownPreviewSections,
     editingMarkdownSections,
     markdownContentsVersion,
-    onLoadImageContent,
     renderMarkdownAs,
+    resolveImage,
     reviewBlocks,
     selectedPath,
     showWhitespace,
@@ -3307,6 +3538,111 @@ export function ReviewCodeView({
     };
   }, [headerHeight, itemMetadata, items, readingContextKey]);
 
+  const getSectionExpansionKey = useCallback(
+    (itemId: string) => {
+      const meta = itemMetadata.get(itemId);
+      return meta
+        ? reviewContextExpansionProjectionKey(
+            codeProjectionKey,
+            meta.file.fingerprint,
+            meta.section.id,
+          )
+        : null;
+    },
+    [codeProjectionKey, itemMetadata],
+  );
+
+  const restoreExpansionForItem = useCallback(
+    (item: CodeViewItem<ReviewAnnotationMetadata>, instance: ContextExpansionInstance) => {
+      if (item.type !== 'diff') {
+        return;
+      }
+      const sectionKey = getSectionExpansionKey(item.id);
+      if (!sectionKey) {
+        return;
+      }
+      const state = reviewContextExpansionByProjection.get(sectionKey);
+      const marker = `${sectionKey}:${reviewContextExpansionDigest(state)}`;
+      if (appliedExpansionDigestByInstanceRef.current.get(instance) === marker) {
+        return;
+      }
+      appliedExpansionDigestByInstanceRef.current.set(instance, marker);
+      for (const [hunkIndex, region] of state ?? []) {
+        if (region.fromStart > 0) {
+          instance.expandHunk(hunkIndex, 'up', region.fromStart);
+        }
+        if (region.fromEnd > 0) {
+          instance.expandHunk(hunkIndex, 'down', region.fromEnd);
+        }
+      }
+    },
+    [getSectionExpansionKey],
+  );
+
+  const recordExpansionClick = useCallback(
+    (event: MouseEvent) => {
+      const path = event.composedPath();
+      const elements = path.filter(
+        (value): value is HTMLElement =>
+          typeof value === 'object' &&
+          value !== null &&
+          'hasAttribute' in value &&
+          typeof value.hasAttribute === 'function',
+      );
+      const separator = elements.find((element) => element.hasAttribute('data-expand-index'));
+      const hunkIndex = Number.parseInt(separator?.getAttribute('data-expand-index') ?? '', 10);
+      if (!Number.isFinite(hunkIndex)) {
+        return;
+      }
+      const direction = elements.some((element) => element.hasAttribute('data-expand-up'))
+        ? 'up'
+        : elements.some((element) => element.hasAttribute('data-expand-down'))
+          ? 'down'
+          : 'both';
+      const expandAll =
+        event.shiftKey ||
+        elements.some((element) => element.hasAttribute('data-expand-all-button'));
+      const viewer = codeViewRef.current?.getInstance();
+      const renderedItem = viewer
+        ?.getRenderedItems()
+        .find((candidate) => path.includes(candidate.element));
+      if (!renderedItem || renderedItem.type !== 'diff') {
+        return;
+      }
+      const sectionKey = getSectionExpansionKey(renderedItem.id);
+      if (!sectionKey) {
+        return;
+      }
+      const nextState = getReviewContextExpansionState(
+        reviewContextExpansionByProjection.get(sectionKey),
+        hunkIndex,
+        direction,
+        diffContextExpansionLineCount,
+        expandAll,
+      );
+      reviewContextExpansionByProjection.set(sectionKey, nextState);
+      appliedExpansionDigestByInstanceRef.current.set(
+        renderedItem.instance,
+        `${sectionKey}:${reviewContextExpansionDigest(nextState)}`,
+      );
+    },
+    [getSectionExpansionKey],
+  );
+
+  const setCodeViewContainer = useCallback((element: HTMLDivElement | null) => {
+    codeViewContainerRef.current = element;
+    setCodeViewElement(element);
+  }, []);
+
+  useEffect(() => {
+    const container = codeViewElement ?? codeViewContainerRef.current;
+    if (!container) {
+      return;
+    }
+    container.addEventListener('click', recordExpansionClick);
+    return () => container.removeEventListener('click', recordExpansionClick);
+  }, [codeViewElement, recordExpansionClick]);
+
   const codeViewItems = useMemo<ReadonlyArray<CodeViewItem<ReviewAnnotationMetadata>>>(() => {
     if (items.length > 0 || !sourceDescriptionItemId) {
       return items;
@@ -3336,12 +3672,13 @@ export function ReviewCodeView({
     highlightedCodeItems.find((item) => itemMetadata.get(item.id)?.section.kind === 'unstaged')
       ?.id ??
     highlightedCodeItems[0]?.id;
+  const sectionContentsLoader = resolveSectionContents ?? onLoadSectionContents;
   const codeEditing = useCodeEditing({
     codeViewRef,
     highlighterOptions,
     items: codeViewItems,
     keymap,
-    onLoadSectionContents,
+    onLoadSectionContents: sectionContentsLoader,
     onRefresh: onRefreshMarkdown,
     selectedItemId: selectedCodeItemId,
     sourceKey,
@@ -3360,9 +3697,9 @@ export function ReviewCodeView({
       !meta.isMarkdownPreview &&
       meta.section.kind === 'unstaged' &&
       isEditableWorkingTreeSection(source.type, meta.file, meta.section) &&
-      onLoadSectionContents != null &&
+      sectionContentsLoader != null &&
       window.codiff?.getRepositoryFile != null,
-    [isReadOnly, onLoadSectionContents, source.type],
+    [isReadOnly, sectionContentsLoader, source.type],
   );
   const startCodeEdit = useCallback(
     (item: CodeViewItem<ReviewAnnotationMetadata>, meta: CodeViewItemMetadata) => {
@@ -3609,7 +3946,12 @@ export function ReviewCodeView({
   }, []);
 
   const canCreateFileComments =
-    !isReadOnly && source.type === 'pull-request' && source.provider === 'gitlab';
+    !isReadOnly &&
+    source.type === 'pull-request' &&
+    (source.provider === 'gitlab' ||
+      source.provider === 'github' ||
+      source.host === 'github.com' ||
+      (!source.provider && !source.host));
 
   const createFileComment = useCallback(
     (meta: CodeViewItemMetadata, itemId: string) => {
@@ -3632,6 +3974,7 @@ export function ReviewCodeView({
       onCreateComment({
         anchor: 'file',
         filePath: meta.file.path,
+        ...(meta.section.range ? { position: { range: meta.section.range } } : {}),
         sectionId: meta.section.id,
       });
       clearCommentLineHighlight();
@@ -3676,6 +4019,7 @@ export function ReviewCodeView({
       onCreateComment({
         filePath: meta.file.path,
         lineNumber: end,
+        ...(meta.section.range ? { position: { range: meta.section.range } } : {}),
         sectionId: meta.section.id,
         side: endSide,
         ...(end !== start ? { startLineNumber: start } : {}),
@@ -3695,7 +4039,12 @@ export function ReviewCodeView({
   // context on a patch-only diff; the partial FileDiffMetadata is hydrated in
   // place (see `parseSectionDiffWithOptions` for the identity contract).
   const loadDiffFiles = useMemo(() => {
-    if (!onLoadSectionContents) {
+    const hasSupportedPartialSection =
+      sectionContentsLoader != null &&
+      reviewBlocks.some((block) =>
+        block.file?.sections.some((section) => isReviewContextCandidate(section)),
+      );
+    if (!hasSupportedPartialSection) {
       return undefined;
     }
 
@@ -3707,9 +4056,37 @@ export function ReviewCodeView({
         );
       }
 
-      return loadSectionContents(target.file, target.section, onLoadSectionContents);
+      if (!sectionContentsLoader) {
+        return Promise.reject(
+          new Error(`Full review context is unavailable for '${target.file.path}'.`),
+        );
+      }
+
+      return loadSectionContents(target.file, target.section, async (file, section) => {
+        const key = reviewContextExpansionProjectionKey(
+          codeProjectionKey,
+          file.fingerprint,
+          section.id,
+        );
+        setPendingContextHydration((current) => ({
+          keys: new Set(current.projectionKey === codeProjectionKey ? current.keys : []).add(key),
+          projectionKey: codeProjectionKey,
+        }));
+        try {
+          return await sectionContentsLoader(file, section);
+        } finally {
+          setPendingContextHydration((current) => {
+            if (current.projectionKey !== codeProjectionKey) {
+              return current;
+            }
+            const next = new Set(current.keys);
+            next.delete(key);
+            return { keys: next, projectionKey: codeProjectionKey };
+          });
+        }
+      });
     };
-  }, [onLoadSectionContents]);
+  }, [codeProjectionKey, reviewBlocks, sectionContentsLoader]);
 
   const codeViewOptions: CodeViewOptions<ReviewAnnotationMetadata, undefined> = useMemo(
     () =>
@@ -3826,6 +4203,7 @@ export function ReviewCodeView({
           onCreateComment({
             filePath: meta.file.path,
             lineNumber: line.lineNumber,
+            ...(meta.section.range ? { position: { range: meta.section.range } } : {}),
             sectionId: meta.section.id,
             side,
           });
@@ -3845,7 +4223,7 @@ export function ReviewCodeView({
 
           createCommentForRange(range, context);
         },
-        onPostRender: (node, _instance, phase, context) => {
+        onPostRender: (node, instance, phase, context) => {
           if (phase !== 'unmount') {
             onReady?.();
           }
@@ -3855,7 +4233,7 @@ export function ReviewCodeView({
           if (
             !isReadOnly &&
             phase !== 'unmount' &&
-            onLoadSectionContents &&
+            sectionContentsLoader &&
             context.item.type === 'diff' &&
             metadata &&
             !metadata.isCollapsed &&
@@ -3867,7 +4245,7 @@ export function ReviewCodeView({
             loadingMarkdownPreviews.current.add(context.item.fileDiff);
             // Retry a failed load once; if it fails again, the file stays a text diff.
             const load = () =>
-              loadSectionContents(metadata.file, metadata.section, onLoadSectionContents);
+              loadSectionContents(metadata.file, metadata.section, sectionContentsLoader);
             void load()
               .catch(() => load())
               .then(() => setMarkdownContentsVersion((version) => version + 1))
@@ -3898,6 +4276,22 @@ export function ReviewCodeView({
             'codiff-loading-summary-item',
             Boolean(metadata && loadingSectionIds.has(metadata.section.id)),
           );
+          node.classList.toggle(
+            'codiff-loading-context-item',
+            Boolean(
+              metadata &&
+              pendingContextHydrationKeys.has(
+                reviewContextExpansionProjectionKey(
+                  codeProjectionKey,
+                  metadata.file.fingerprint,
+                  metadata.section.id,
+                ),
+              ),
+            ),
+          );
+          if (phase !== 'unmount' && 'expandHunk' in instance) {
+            restoreExpansionForItem(context.item, instance);
+          }
           if (definitionModifierActiveRef.current) {
             window.requestAnimationFrame(() => {
               if (
@@ -3923,6 +4317,7 @@ export function ReviewCodeView({
     [
       bottomInset,
       cancelPendingEmptyCommentDeletes,
+      codeProjectionKey,
       createCommentForRange,
       diffStyle,
       expandUnchanged,
@@ -3935,8 +4330,10 @@ export function ReviewCodeView({
       onCreateComment,
       onFindDefinitions,
       onLoadSection,
-      onLoadSectionContents,
       onReady,
+      pendingContextHydrationKeys,
+      restoreExpansionForItem,
+      sectionContentsLoader,
       selectedHeaderItemIds,
       showWhitespace,
       source,
@@ -3972,7 +4369,7 @@ export function ReviewCodeView({
         }
         flushDraft();
         clearCommentLineHighlight();
-        if (!comment.isReadOnly && body.trim().length === 0) {
+        if (isReviewDraft(comment) && body.trim().length === 0) {
           const existingTimer = emptyCommentDeleteTimersRef.current.get(comment.id);
           if (existingTimer != null) {
             window.clearTimeout(existingTimer);
@@ -4001,11 +4398,16 @@ export function ReviewCodeView({
     (threadId: string, comment: ReviewComment) => {
       clearCommentLineHighlight();
       cancelPendingEmptyCommentDeletes();
+      const sectionId = getReviewCommentRendererSectionId(comment);
+      if (!sectionId) {
+        return;
+      }
       onCreateComment({
         ...(isFileReviewComment(comment) ? { anchor: 'file' as const } : {}),
         filePath: comment.filePath,
         ...(comment.lineNumber != null ? { lineNumber: comment.lineNumber } : {}),
-        sectionId: comment.sectionId,
+        ...(comment.position ? { position: comment.position } : {}),
+        sectionId,
         ...(comment.side ? { side: comment.side } : {}),
         ...(comment.startLineNumber != null ? { startLineNumber: comment.startLineNumber } : {}),
         ...(comment.startSide ? { startSide: comment.startSide } : {}),
@@ -4749,23 +5151,49 @@ export function ReviewCodeView({
         {!sourceDescriptionCollapsed &&
         (sourceDescriptionHasContent || canEditSourceDescription) ? (
           <div className="codiff-source-description-panel-body">
-            <SourceDescriptionBody
-              ariaLabel={sourceDescriptionAriaLabel}
-              author={sourceAuthor}
-              canEdit={canEditSourceDescription}
-              description={sourceDescription}
-              descriptionAssetUrls={
-                shouldShowSourceDescription ? sourceDescriptionAssetUrls : undefined
-              }
-              keymap={keymap}
-              layoutKey="code-view-header"
-              onLayoutReady={noopLayoutReady}
-              onUpdateDescription={onUpdateSourceDescription}
-              onUploadDescriptionAsset={onUploadSourceDescriptionAsset}
-            />
-            {sourceDescriptionFooter ? (
-              <div className="codiff-source-description-footer">{sourceDescriptionFooter}</div>
-            ) : null}
+            {sourceDescriptionFooter || sourceDescriptionFooterAside ? (
+              <div className="codiff-source-description-overview">
+                <div className="codiff-source-description-overview-main">
+                  <SourceDescriptionBody
+                    ariaLabel={sourceDescriptionAriaLabel}
+                    author={sourceAuthor}
+                    canEdit={canEditSourceDescription}
+                    description={sourceDescription}
+                    descriptionAssetUrls={
+                      sourceDescriptionModel?.kind === 'pull-request'
+                        ? sourceDescriptionAssetUrls
+                        : undefined
+                    }
+                    keymap={keymap}
+                    layoutKey="code-view-header"
+                    onLayoutReady={noopLayoutReady}
+                    onUpdateDescription={onUpdateSourceDescription}
+                    onUploadDescriptionAsset={onUploadSourceDescriptionAsset}
+                  />
+                </div>
+                <aside className="codiff-source-description-overview-aside">
+                  {sourceDescriptionFooter}
+                  {sourceDescriptionFooterAside}
+                </aside>
+              </div>
+            ) : (
+              <SourceDescriptionBody
+                ariaLabel={sourceDescriptionAriaLabel}
+                author={sourceAuthor}
+                canEdit={canEditSourceDescription}
+                description={sourceDescription}
+                descriptionAssetUrls={
+                  sourceDescriptionModel?.kind === 'pull-request'
+                    ? sourceDescriptionAssetUrls
+                    : undefined
+                }
+                keymap={keymap}
+                layoutKey="code-view-header"
+                onLayoutReady={noopLayoutReady}
+                onUpdateDescription={onUpdateSourceDescription}
+                onUploadDescriptionAsset={onUploadSourceDescriptionAsset}
+              />
+            )}
           </div>
         ) : null}
       </div>
@@ -4784,9 +5212,10 @@ export function ReviewCodeView({
       sourceDescriptionAssetUrls,
       sourceDescriptionCollapsed,
       sourceDescriptionFooter,
+      sourceDescriptionFooterAside,
       sourceDescriptionHasContent,
-      shouldShowSourceDescription,
       sourceDescriptionLabel,
+      sourceDescriptionModel?.kind,
       sourceTitle,
       toggleSourceDescriptionCollapsed,
     ],
@@ -4930,13 +5359,12 @@ export function ReviewCodeView({
     ) => {
       if (annotation.metadata.type === 'image-preview') {
         const meta = itemMetadata.get(item.id);
-        return meta && onLoadImageContent ? (
+        return meta && resolveImage ? (
           <ImageDiffPreview
             file={meta.file}
-            loadImageContent={onLoadImageContent}
+            loadImageContent={resolveImage}
             onLayoutReady={markImagePreviewLayoutReady}
             section={meta.section}
-            source={source}
           />
         ) : null;
       }
@@ -5024,7 +5452,7 @@ export function ReviewCodeView({
       markCommentLayoutChanged,
       onAskCodex,
       onCommentDraftChange,
-      onLoadImageContent,
+      resolveImage,
       onResolveThread,
       onSaveCommentEdit,
       onSubmitComment,
@@ -5032,7 +5460,6 @@ export function ReviewCodeView({
       renderComments,
       replyToThread,
       setMarkdownEditorRef,
-      source,
       sourceKey,
       supportsReviewCommentActions,
     ],
@@ -5078,7 +5505,7 @@ export function ReviewCodeView({
   const codeView = (
     <CodeView
       className={`code-view${compactHeaders ? ' compact-file-headers' : ''}`}
-      containerRef={setCodeViewElement}
+      containerRef={setCodeViewContainer}
       disableWorkerPool={disableWorkerPool}
       editorOptions={codeEditing.editorOptions}
       items={codeEditing.items}
@@ -5105,7 +5532,7 @@ export function ReviewCodeView({
     >
       <CodeView
         className={`code-view${compactHeaders ? ' compact-file-headers' : ''}`}
-        containerRef={setCodeViewElement}
+        containerRef={setCodeViewContainer}
         disableWorkerPool={false}
         editorOptions={codeEditing.editorOptions}
         items={codeEditing.items}

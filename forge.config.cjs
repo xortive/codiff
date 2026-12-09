@@ -3,7 +3,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, no-undef */
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { copyFile, mkdir } = require('node:fs/promises');
+const { copyFile, cp, mkdir } = require('node:fs/promises');
 const { existsSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { productName } = require('./package.json').build;
@@ -25,6 +25,11 @@ const linuxPackageOptions = {
   productName,
 };
 const windowsIconPath = './electron/icons/icon.ico';
+const runtimeCopies = [
+  ['core/dist', 'core/dist'],
+  ['github/dist', 'github/dist'],
+  ['gitlab/dist', 'gitlab/dist'],
+];
 const skipSquirrel = process.env.CODIFF_SKIP_SQUIRREL === '1';
 const osxNotarize =
   process.env.APPLE_ID && process.env.APPLE_PASSWORD && process.env.APPLE_TEAM_ID
@@ -103,6 +108,13 @@ module.exports = {
         await mkdir(dirname(destination), { recursive: true });
         await copyFile(join(__dirname, path), destination);
       }
+
+      for (const [sourcePath, destinationPath] of runtimeCopies) {
+        const source = join(__dirname, sourcePath);
+        const destination = join(buildPath, destinationPath);
+        await mkdir(dirname(destination), { recursive: true });
+        await cp(source, destination, { recursive: true });
+      }
     },
     prePackage: async (forgeConfig, platform) => {
       if (platform !== 'darwin') {
@@ -169,28 +181,43 @@ module.exports = {
       /^\/\.enum_manifest\.json$/,
       /^\/\.env(?:$|[.])/,
       /^\/\.git(?:$|\/)/,
+      /^\/\.jj(?:$|\/)/,
       /^\/\.gitignore$/,
       /^\/\.github(?:$|\/)/,
       /^\/\.vite-hooks(?:$|\/)/,
       /^\/\.vscode(?:$|\/)/,
       /^\/\.rustfmt\.toml$/,
       /^\/Cargo\.(?:toml|lock)$/,
+      /^\/AGENTS\.md$/,
+      /^\/CONTRIBUTING\.md$/,
       /^\/README\.md$/,
       /^\/bin\/codiff\.cmd$/,
       /^\/coverage(?:$|\/)/,
+      /^\/electron\/__tests__(?:$|\/)/,
+      /^\/electron\/.*\.test\.[cm]?[jt]sx?$/,
+      /^\/electron-squirrel-startup\.d\.ts$/,
+      /^\/evals(?:$|\/)/,
       /^\/docs(?:$|\/)/,
       /^\/examples(?:$|\/)/,
       /^\/forge\.config\.cjs$/,
+      /^\/github(?:$|\/)/,
+      /^\/gitlab(?:$|\/)/,
       /^\/index\.html$/,
       /^\/out(?:$|\/)/,
       /^\/pnpm-workspace\.yaml$/,
       /^\/public(?:$|\/)/,
+      /^\/scripts(?:$|\/)/,
+      /^\/service(?:$|\/)/,
+      /^\/test(?:$|\/)/,
+      /^\/test-scenarios(?:$|\/)/,
       /^\/core(?:$|\/)/,
       /^\/crates(?:$|\/)/,
       /^\/rust-toolchain\.toml$/,
       /^\/target(?:$|\/)/,
       /^\/tsconfig/,
       /^\/vite\.config\./,
+      /^\/vitest\.cloudflare\.config\.ts$/,
+      /^\/web(?:$|\/)/,
     ],
     name: productName,
     ...(osxNotarize ? { osxNotarize } : {}),

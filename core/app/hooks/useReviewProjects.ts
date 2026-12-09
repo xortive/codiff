@@ -13,7 +13,7 @@ export function useReviewProjects(root: string | undefined) {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!root) {
+    if (!root || !window.codiff?.getReviewProjects) {
       return;
     }
     let canceled = false;
@@ -41,7 +41,7 @@ export function useReviewProjects(root: string | undefined) {
 
   return {
     error: current?.error,
-    loading: !current,
+    loading: !current && Boolean(root && window.codiff?.getReviewProjects),
     project,
     projects,
     retry: () => {

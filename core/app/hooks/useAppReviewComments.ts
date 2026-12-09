@@ -1,54 +1,59 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import type { CodiffAgentBackend } from '../../config/types.ts';
-import type { ReviewComment } from '../../lib/app-types.ts';
 import {
-  getPendingPullRequestReviewComments,
-  getReviewDraftLineText,
-  getReviewCommentRangeProps,
-  mergeSavedReviewDrafts,
-  isDraftFromEarlierRevision,
-  toPullRequestReviewComment,
-} from '../../lib/review-comments.ts';
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react';
+import type { CodiffAgentBackend } from '../../config/types.ts';
 import type {
-  PullRequestReviewEvent,
-  PullRequestReviewStatus,
-  RepositoryState,
-  ReviewAssistantRequest,
-  ReviewSummaryDraft,
-} from '../../types.ts';
+  LocalReviewNote,
+  ProviderCommentDraft,
+  ReviewComment,
+  ReviewCommentCreation,
+  ReviewDraft,
+} from '../../lib/app-types.ts';
+import {
+  getReviewCommentRangeProps,
+  getReviewDraftLineText,
+  isLocalReviewNote,
+  isProviderCommentDraft,
+  isProviderInlineComment,
+  isReviewDraft,
+  mergeSavedReviewDrafts,
+} from '../../lib/review-comments.ts';
+import type { RepositoryState, ReviewAssistantRequest } from '../../types.ts';
 import { useReviewCommentDrafts } from './useReviewCommentDrafts.ts';
 
-const staleDraftMessage =
-  'This draft belongs to an earlier revision. Open “Drafts from an earlier revision” to copy or discard it before submitting.';
-
 type UseAppReviewCommentsOptions = {
-  agentId: CodiffAgentBackend;
-  isReviewActionDisabled: (
-    reviewStatus: PullRequestReviewStatus | undefined,
-    event: PullRequestReviewEvent,
-  ) => boolean;
+  agentId?: CodiffAgentBackend;
+  draftKind: ReviewDraft['kind'];
+  initialReviewComments?: ReadonlyArray<ReviewComment>;
+  isSubmittingReview?: boolean;
   onCommentFileChange: (filePath: string) => void;
   stateRef: RefObject<RepositoryState | null>;
 };
 
 export function useAppReviewComments({
-  agentId,
-  isReviewActionDisabled,
+  agentId = 'codex',
+  draftKind,
+  initialReviewComments = [],
+  isSubmittingReview = false,
   onCommentFileChange,
   stateRef,
 }: UseAppReviewCommentsOptions) {
-  const [reviewComments, setReviewComments] = useState<ReadonlyArray<ReviewComment>>([]);
-  const [pullRequestReviewSubmitting, setPullRequestReviewSubmitting] =
-    useState<PullRequestReviewEvent | null>(null);
+  const [reviewComments, setReviewComments] =
+    useState<ReadonlyArray<ReviewComment>>(initialReviewComments);
   const commentDrafts = useReviewCommentDrafts({
     comments: reviewComments,
+    draftKind,
     onCommentFileChange,
     setComments: setReviewComments,
   });
   const {
     activeReviewCommentDraftRef,
-    activeReviewCommentDraftState,
-    clearCommentFocus,
     createComment: addComment,
     deleteComment: deleteLocalComment,
     reviewCommentsRef,
@@ -57,7 +62,7 @@ export function useAppReviewComments({
   } = commentDrafts;
 
   const createComment = useCallback(
-    (comment: Omit<ReviewComment, 'body' | 'id'>) => {
+    (comment: ReviewCommentCreation) => {
       const state = stateRef.current;
       const source = state?.source;
       if (state?.draftScope && !comment.threadId) {
@@ -81,7 +86,7 @@ export function useAppReviewComments({
       if (
         !scope ||
         !window.codiff.readReviewDrafts ||
-        pullRequestReviewSubmitting ||
+        isSubmittingReview ||
         activeReviewCommentDraftRef.current
       ) {
         return;
@@ -97,7 +102,11 @@ export function useAppReviewComments({
         return;
       }
       const before = reviewCommentsRef.current;
-      const after = mergeSavedReviewDrafts(saved, before);
+      const after = mergeSavedReviewDrafts(
+        saved,
+        before,
+        stateRef.current?.source.type === 'pull-request' ? 'provider-draft' : 'local-note',
+      );
       const prior = new Set(before);
       const next = new Set(after);
       const paths = new Set(
@@ -122,7 +131,7 @@ export function useAppReviewComments({
     activeReviewCommentDraftRef,
     reviewCommentsRef,
     onCommentFileChange,
-    pullRequestReviewSubmitting,
+    isSubmittingReview,
   ]);
 
   const persist = useCallback(
@@ -133,7 +142,7 @@ export function useAppReviewComments({
         !scope ||
         !window.codiff.changeReviewDraft ||
         !comment ||
-        comment.isReadOnly ||
+        !isReviewDraft(comment) ||
         comment.threadId
       ) {
         return;
@@ -224,10 +233,10 @@ export function useAppReviewComments({
   );
 
   const updateCodexReply = useCallback(
-    (commentId: string, filePath: string, codexReply: NonNullable<ReviewComment['codexReply']>) => {
+    (commentId: string, filePath: string, codexReply: NonNullable<ReviewDraft['codexReply']>) => {
       setReviewComments((current) =>
         current.map((comment) =>
-          comment.id === commentId
+          comment.id === commentId && isReviewDraft(comment)
             ? {
                 ...comment,
                 codexReply,
@@ -240,33 +249,11 @@ export function useAppReviewComments({
     [onCommentFileChange],
   );
 
-  const updateRemoteSubmit = useCallback(
-    (commentId: string, remoteSubmit: ReviewComment['remoteSubmit']) => {
-      setReviewComments((current) =>
-        current.map((comment) =>
-          comment.id === commentId
-            ? {
-                ...comment,
-                remoteSubmit,
-              }
-            : comment,
-        ),
-      );
-      const comment = reviewCommentsRef.current.find((candidate) => candidate.id === commentId);
-      if (comment) {
-        onCommentFileChange(comment.filePath);
-      }
-    },
-    [onCommentFileChange, reviewCommentsRef],
-  );
-
   const askCodex = useCallback(
-    (commentId: string) => {
+    (comment: ReviewDraft) => {
       const currentState = stateRef.current;
-      const comment = reviewCommentsRef.current.find((candidate) => candidate.id === commentId);
       if (
         !currentState ||
-        !comment ||
         comment.body.trim().length === 0 ||
         comment.codexReply?.status === 'loading'
       ) {
@@ -313,163 +300,44 @@ export function useAppReviewComments({
           });
         });
     },
-    [agentId, reviewCommentsRef, stateRef, updateCodexReply],
+    [agentId, stateRef, updateCodexReply],
   );
 
-  const submitPullRequestComment = useCallback(
-    (commentId: string) => {
-      const currentState = stateRef.current;
-      const comment = reviewCommentsRef.current.find((candidate) => candidate.id === commentId);
-      if (
-        currentState?.source.type !== 'pull-request' ||
-        !comment ||
-        comment.body.trim().length === 0 ||
-        comment.remoteSubmit?.status === 'submitting'
-      ) {
-        return;
-      }
-
-      if (
-        isDraftFromEarlierRevision(
-          comment,
-          currentState.source.headSha,
-          currentState.source.baseSha,
-        )
-      ) {
-        updateRemoteSubmit(comment.id, { error: staleDraftMessage, status: 'error' });
-        return;
-      }
-      updateRemoteSubmit(comment.id, { status: 'submitting' });
-      updateActiveReviewCommentDraft(null);
-      void window.codiff
-        .submitPullRequestComment({
-          ...(currentState.draftScope && !comment.threadId
-            ? { drafts: [{ body: comment.body, id: comment.id }] }
-            : {}),
-          comment: toPullRequestReviewComment(comment),
-          source: currentState.source,
-        })
-        .then((submittedComment) => {
-          clearCommentFocus(comment.id);
-          setReviewComments((current) =>
-            current.map((candidate) =>
-              candidate.id === comment.id
-                ? {
-                    author: submittedComment.author,
-                    body: submittedComment.body,
-                    filePath: submittedComment.filePath,
-                    id: submittedComment.id,
-                    isReadOnly: true,
-                    ...(submittedComment.anchor === 'file' ? { anchor: 'file' as const } : {}),
-                    ...(submittedComment.lineNumber != null
-                      ? { lineNumber: submittedComment.lineNumber }
-                      : {}),
-                    sectionId: comment.sectionId,
-                    ...(submittedComment.side ? { side: submittedComment.side } : {}),
-                    ...getReviewCommentRangeProps(submittedComment),
-                    submittedAt: submittedComment.submittedAt,
-                    url: submittedComment.url,
-                  }
-                : candidate,
-            ),
-          );
-          onCommentFileChange(comment.filePath);
-        })
-        .catch((error: unknown) => {
-          updateRemoteSubmit(comment.id, {
-            error: error instanceof Error ? error.message : String(error),
-            status: 'error',
-          });
-        });
+  const localReviewNotes = reviewComments.filter(isLocalReviewNote);
+  const providerDrafts = reviewComments.filter(isProviderCommentDraft);
+  const providerInlineComments = reviewComments.filter(isProviderInlineComment);
+  const setLocalReviewNotes = useCallback<Dispatch<SetStateAction<ReadonlyArray<LocalReviewNote>>>>(
+    (update) => {
+      setReviewComments((current) => {
+        const currentNotes = current.filter(isLocalReviewNote);
+        const nextNotes = typeof update === 'function' ? update(currentNotes) : update;
+        return [...current.filter((comment) => !isLocalReviewNote(comment)), ...nextNotes];
+      });
     },
-    [
-      clearCommentFocus,
-      onCommentFileChange,
-      reviewCommentsRef,
-      stateRef,
-      updateActiveReviewCommentDraft,
-      updateRemoteSubmit,
-    ],
+    [],
   );
-
-  const submitPullRequestReview = useCallback(
-    (event: PullRequestReviewEvent, body?: string, summary?: ReviewSummaryDraft) => {
-      const currentState = stateRef.current;
-      if (
-        currentState?.source.type !== 'pull-request' ||
-        pullRequestReviewSubmitting ||
-        isReviewActionDisabled(currentState.source.reviewStatus, event)
-      ) {
-        return;
-      }
-
-      const pendingComments = getPendingPullRequestReviewComments(
-        reviewCommentsRef.current,
-        activeReviewCommentDraftRef.current,
-      );
-      if (event === 'COMMENT' && pendingComments.length === 0 && !body?.trim()) {
-        return;
-      }
-      const { baseSha: base, headSha: head } = currentState.source;
-      if (pendingComments.some((comment) => isDraftFromEarlierRevision(comment, head, base))) {
-        window.alert(staleDraftMessage);
-        return Promise.reject(new Error(staleDraftMessage));
-      }
-      const pendingCommentIds = new Set(pendingComments.map((comment) => comment.id));
-      setPullRequestReviewSubmitting(event);
-      return window.codiff
-        .submitPullRequestReview({
-          ...(body ? { body } : {}),
-          ...(currentState.draftScope
-            ? {
-                drafts: [
-                  ...pendingComments.map(({ body, id }) => ({ body, id })),
-                  ...(summary ? [summary] : []),
-                ],
-              }
-            : {}),
-          comments: pendingComments.map((comment) => toPullRequestReviewComment(comment)),
-          event,
-          source: currentState.source,
-        })
-        .then(() => {
-          updateActiveReviewCommentDraft(null);
-          setReviewComments((current) =>
-            current.filter((comment) => !pendingCommentIds.has(comment.id)),
-          );
-        })
-        .catch((error: unknown) => {
-          window.alert(error instanceof Error ? error.message : String(error));
-          throw error;
-        })
-        .finally(() => {
-          setPullRequestReviewSubmitting(null);
-        });
-    },
-    [
-      activeReviewCommentDraftRef,
-      isReviewActionDisabled,
-      pullRequestReviewSubmitting,
-      reviewCommentsRef,
-      stateRef,
-      updateActiveReviewCommentDraft,
-    ],
-  );
-
-  const hasPendingReviewComments =
-    getPendingPullRequestReviewComments(reviewComments, activeReviewCommentDraftState).length > 0;
+  const setProviderDrafts = useCallback<
+    Dispatch<SetStateAction<ReadonlyArray<ProviderCommentDraft>>>
+  >((update) => {
+    setReviewComments((current) => {
+      const currentDrafts = current.filter(isProviderCommentDraft);
+      const nextDrafts = typeof update === 'function' ? update(currentDrafts) : update;
+      return [...current.filter((comment) => !isProviderCommentDraft(comment)), ...nextDrafts];
+    });
+  }, []);
 
   return {
     ...commentDrafts,
     askCodex,
     createComment,
     deleteComment,
-    hasPendingReviewComments,
-    pullRequestReviewSubmitting,
+    localReviewNotes,
+    providerDrafts,
+    providerInlineComments,
     reviewComments,
+    setLocalReviewNotes,
+    setProviderDrafts,
     setReviewComments,
-    submitPullRequestComment,
-    submitPullRequestReview,
     updateActiveReviewCommentDraft: onDraftChange,
     updateComment,
   };

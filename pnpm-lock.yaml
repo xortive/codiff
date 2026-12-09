@@ -332,6 +332,18 @@ importers:
         specifier: ^1.5.0
         version: 1.5.0(typescript@7.0.2)
 
+  github:
+    dependencies:
+      '@nkzw/codiff-core':
+        specifier: workspace:*
+        version: link:../core
+
+  gitlab:
+    dependencies:
+      '@nkzw/codiff-core':
+        specifier: workspace:*
+        version: link:../core
+
   service:
     dependencies:
       '@nkzw/codiff-core':

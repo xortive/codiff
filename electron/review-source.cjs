@@ -1,6 +1,6 @@
 // @ts-check
 
-const { execFileSync } = require('node:child_process');
+const { gitSync } = require('./git-state/common.cjs');
 
 /** @typedef {'github' | 'gitlab'} ReviewProvider */
 
@@ -136,9 +136,7 @@ const parseReviewRemotes = (raw) => {
 
 /** @param {string} repositoryPath */
 const readReviewRemotes = (repositoryPath) =>
-  parseReviewRemotes(
-    execFileSync('git', ['-C', repositoryPath, 'remote', '-v'], { encoding: 'utf8' }),
-  );
+  parseReviewRemotes(gitSync(repositoryPath, ['remote', '-v']));
 
 /** @param {{direction: string; name: string}} remote */
 const remotePriority = (remote) =>

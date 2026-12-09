@@ -27,6 +27,9 @@ const { readPullRequestState, readPullRequestViewedFiles, setPullRequestFileView
     ) => Promise<void>;
   };
 const execFileAsync = promisify(execFile);
+const BASE_SHA = '1'.repeat(40);
+const HEAD_SHA = '2'.repeat(40);
+const NEW_HEAD_SHA = '3'.repeat(40);
 const pullRequest = {
   number: 12,
   owner: 'nkzw-tech',
@@ -50,14 +53,15 @@ const createFixture = async (path: string) => {
   await writeFile(
     fakeGh,
     `#!/usr/bin/env node
-const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
-const pushed = process.env.CODIFF_VIEWED_TEST_PUSH;
+const { appendFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 let input = '';
 process.stdin.on('data', chunk => { input += chunk; });
 process.stdin.on('end', () => {
   appendFileSync(process.env.CODIFF_VIEWED_TEST_CALLS, JSON.stringify({args, input}) + '\\n');
   const payload = input ? JSON.parse(input) : null;
+  const baseSha = ${JSON.stringify(BASE_SHA)};
+  const headSha = ${JSON.stringify(HEAD_SHA)};
   let response;
   if (args.includes('graphql')) {
     if (process.env.CODIFF_VIEWED_TEST_ERROR) {
@@ -70,7 +74,7 @@ process.stdin.on('end', () => {
     } else {
       const second = args.includes('cursor=next-page');
       response = {data: {repository: {pullRequest: {
-        headRefOid: process.env.CODIFF_VIEWED_TEST_HEAD || 'head-sha',
+        headRefOid: process.env.CODIFF_VIEWED_TEST_HEAD || headSha,
         files: {
           nodes: second ? [{path: 'renamed.ts', viewerViewedState: 'VIEWED'}] : [
             {path: 'viewed.ts', viewerViewedState: 'VIEWED'},
@@ -81,27 +85,36 @@ process.stdin.on('end', () => {
         }
       }}}};
     }
-  } else if (args.some(arg => arg.includes('/files?'))) {
-    response = [[...['viewed.ts', 'dismissed.ts', 'unviewed.ts', 'renamed.ts'].map(filename => ({filename, status: 'modified', patch: '@@ -1 +1 @@\\n-old\\n+new'}))]];
+  } else if (args.some(arg => arg.includes('/compare/'))) {
+    const files = ['viewed.ts', 'dismissed.ts', 'unviewed.ts', 'renamed.ts'].map(filename => ({
+      filename,
+      patch: '@@ -1 +1 @@\\n-old\\n+new',
+      status: 'modified',
+    }));
     if (process.env.CODIFF_PR_TEST_DIFF_ERROR) {
-      response.push([{filename: 'large.ts', status: 'modified'}]);
+      files.push({filename: 'large.ts', status: 'modified'});
     }
-    if (pushed) {
-      response = [[{filename: existsSync(pushed) ? 'new.ts' : 'old.ts', status: 'modified', patch: '@@ -1 +1 @@\\n-a\\n+b'}]];
-      writeFileSync(pushed, '');
-    }
+    response = {
+      commits: [{
+        commit: {
+          author: { date: '2026-01-01T00:00:00Z', email: 'test@example.com', name: 'Test' },
+          message: 'Test commit',
+        },
+        sha: headSha,
+      }],
+      files,
+      merge_base_commit: { sha: baseSha },
+    };
   } else if (args.some(arg => arg.includes('/comments?'))) {
     response = [[]];
-  } else if (args.includes('Accept: application/vnd.github.v3.diff')) {
-    if (process.env.CODIFF_PR_TEST_DIFF_ERROR) {
-      console.error(process.env.CODIFF_PR_TEST_DIFF_ERROR);
-      process.exitCode = 1;
-    }
-    return;
   } else {
-    response = {node_id: 'PR_test', head: {sha: 'head-sha'}, ...JSON.parse(process.env.CODIFF_PR_TEST_METADATA || '{}')};
+    response = {
+      base: { ref: 'main', sha: baseSha },
+      head: { ref: 'feature', sha: headSha },
+      node_id: 'PR_test',
+      ...JSON.parse(process.env.CODIFF_PR_TEST_METADATA || '{}'),
+    };
   }
-    if (response?.head && pushed && existsSync(pushed)) response.head.sha = 'new-head';
   process.stdout.write(JSON.stringify(response));
 });
 `,
@@ -121,16 +134,22 @@ process.stdin.on('end', () => {
   };
 };
 
-test('reloads the file list if the PR head changes during the read', async () => {
+test('keeps the PR diff pinned to metadata range coordinates when viewed state moves to a newer head', async () => {
   await using directory = await createTemporaryDirectory('codiff-moving-head-');
   const fixture = await createFixture(directory.path);
   using _environment = fixture.environment;
   using _push = createTemporaryEnvironment({
-    CODIFF_VIEWED_TEST_PUSH: join(directory.path, 'pushed'),
+    CODIFF_VIEWED_TEST_HEAD: NEW_HEAD_SHA,
   });
   const state = await readPullRequestState(directory.path, source);
-  expect(state.source).toMatchObject({ headSha: 'new-head' });
-  expect(state.files.map((file) => file.path)).toEqual(['new.ts']);
+  expect(state.source).toMatchObject({ baseSha: BASE_SHA, headSha: HEAD_SHA });
+  expect(state.files.map((file) => file.path)).toEqual([
+    'dismissed.ts',
+    'renamed.ts',
+    'unviewed.ts',
+    'viewed.ts',
+  ]);
+  expect(state.viewedFiles).toBeUndefined();
 });
 
 test('opens oversized PRs with the available per-file patches', async () => {
@@ -138,30 +157,28 @@ test('opens oversized PRs with the available per-file patches', async () => {
   const fixture = await createFixture(directory.path);
   using _environment = fixture.environment;
   using _large = createTemporaryEnvironment({
-    CODIFF_PR_TEST_DIFF_ERROR:
-      'gh: Sorry, the diff exceeded the maximum number of lines (20000) (HTTP 406)',
+    CODIFF_PR_TEST_DIFF_ERROR: '1',
   });
   const state = await readPullRequestState(directory.path, source);
-  expect(state.files).toHaveLength(5);
+  expect(state.files.map((file) => file.path)).toEqual([
+    'dismissed.ts',
+    'large.ts',
+    'renamed.ts',
+    'Review diff incomplete',
+    'unviewed.ts',
+    'viewed.ts',
+  ]);
   expect(state.files.find((file) => file.path === 'viewed.ts')?.sections[0]?.patch).toContain(
     '@@ -1 +1 @@\n-old\n+new',
   );
   expect(state.files.find((file) => file.path === 'large.ts')?.sections[0]).toMatchObject({
     binary: false,
     loadState: 'error',
-    summary: { canLoad: false, reason: 'GitHub did not provide a patch for this file.' },
+    summary: {
+      canLoad: false,
+      reason: 'The provider did not return a patch or immutable content identity for this file.',
+    },
   });
-
-  using _incomplete = createTemporaryEnvironment({
-    CODIFF_PR_TEST_METADATA: '{"changed_files":6}',
-  });
-  await expect(readPullRequestState(directory.path, source)).rejects.toThrow(
-    'only 5 of 6 changed files',
-  );
-  using _otherError = createTemporaryEnvironment({
-    CODIFF_PR_TEST_DIFF_ERROR: 'gh: Not Acceptable (HTTP 406)',
-  });
-  await expect(readPullRequestState(directory.path, source)).rejects.toThrow('Not Acceptable');
 });
 
 test('loads viewed progress across pages and attaches current file fingerprints', async () => {

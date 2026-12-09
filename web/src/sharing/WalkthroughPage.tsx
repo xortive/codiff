@@ -2,6 +2,7 @@ import type {
   PullRequestExistingReviewComment,
   PullRequestGeneralCommentThread,
   PullRequestReviewComment,
+  ReviewCommentPosition,
   SharedWalkthroughSnapshot,
 } from '@nkzw/codiff-core';
 import {
@@ -64,6 +65,20 @@ const reviewAuthor = (message: ShareCommentMessageValue) => ({
   name: message.authorName,
 });
 
+const parseCommentPosition = (
+  value: string | null | undefined,
+): ReviewCommentPosition | undefined => {
+  if (!value) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' ? (parsed as ReviewCommentPosition) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const reviewComments = (
   threads: ReadonlyArray<ShareCommentThreadValue>,
   signedIn: boolean,
@@ -77,12 +92,12 @@ const reviewComments = (
     if (!fileComment && (thread.lineNumber == null || thread.side == null)) {
       return [];
     }
+    const position = parseCommentPosition(thread.positionJson);
     return thread.messages.map((message) => ({
       ...(fileComment
         ? { anchor: 'file' as const }
         : {
             lineNumber: thread.lineNumber!,
-            ...(thread.sectionId ? { sectionId: thread.sectionId } : {}),
             side: thread.side!,
             ...(thread.startLineNumber ? { startLineNumber: thread.startLineNumber } : {}),
             ...(thread.startSide ? { startSide: thread.startSide } : {}),
@@ -95,6 +110,8 @@ const reviewComments = (
       filePath: thread.filePath!,
       id: message.id,
       ...(thread.status === 'resolved' ? { isThreadResolved: true } : {}),
+      ...(position ? { position } : {}),
+      ...(!position && thread.sectionId ? { sectionId: thread.sectionId } : {}),
       submittedAt: toISOString(message.createdAt),
       threadId: thread.id,
     }));
@@ -131,6 +148,7 @@ const commentTarget = (comment: PullRequestReviewComment) => {
       anchor: 'file' as const,
       filePath: comment.filePath,
       kind: 'walkthrough-diff' as const,
+      ...(comment.position ? { position: comment.position } : {}),
     };
   }
   if (comment.lineNumber == null || !comment.side) {
@@ -141,7 +159,8 @@ const commentTarget = (comment: PullRequestReviewComment) => {
     filePath: comment.filePath,
     kind: 'walkthrough-diff' as const,
     lineNumber: comment.lineNumber,
-    ...(comment.sectionId ? { sectionId: comment.sectionId } : {}),
+    ...(comment.position ? { position: comment.position } : {}),
+    ...(!comment.position && comment.sectionId ? { sectionId: comment.sectionId } : {}),
     side: comment.side,
     ...(comment.startLineNumber ? { startLineNumber: comment.startLineNumber } : {}),
     ...(comment.startSide ? { startSide: comment.startSide } : {}),
@@ -152,7 +171,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
   const fate = useFateClient();
   const walkthrough = useLiveView(WalkthroughPageView, walkthroughRef);
   const snapshot = use(getManifest(walkthrough.slug));
-  usePageTitle(snapshot.walkthrough.title);
+  usePageTitle(snapshot.repository.title);
   const [preferences, setPreferences] = useOnlineCodiffPreferences(snapshot.preferences ?? {});
   const { data: session } = auth.useSession();
   const username = sessionUsername(session?.user);
@@ -260,7 +279,6 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
       } else {
         const optimisticThreadId = `optimistic:${crypto.randomUUID()}`;
         const target = commentTarget(comment);
-        const fileComment = target.anchor === 'file';
         const response = await fate.mutations.shareComment.createThread({
           input: {
             body: comment.body,
@@ -274,7 +292,7 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
             filePath: comment.filePath,
             id: optimisticThreadId,
             kind: 'walkthrough-diff',
-            lineNumber: fileComment ? null : target.lineNumber,
+            lineNumber: target.anchor === 'file' ? null : target.lineNumber,
             messages: [
               {
                 authorImage: session?.user.image ?? null,
@@ -289,11 +307,12 @@ const Viewer = ({ walkthrough: walkthroughRef }: { walkthrough: ViewRef<'Walkthr
               },
             ],
             planId: null,
+            positionJson: target.position ? JSON.stringify(target.position) : null,
             resolvedAt: null,
-            sectionId: fileComment ? null : (target.sectionId ?? null),
-            side: fileComment ? null : target.side,
-            startLineNumber: fileComment ? null : (target.startLineNumber ?? null),
-            startSide: fileComment ? null : (target.startSide ?? null),
+            sectionId: target.anchor === 'file' ? null : (target.sectionId ?? null),
+            side: target.anchor === 'file' ? null : target.side,
+            startLineNumber: target.anchor === 'file' ? null : (target.startLineNumber ?? null),
+            startSide: target.anchor === 'file' ? null : (target.startSide ?? null),
             status: 'open',
             updatedAt: now,
             walkthroughId: walkthrough.id,

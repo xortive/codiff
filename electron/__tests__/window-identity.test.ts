@@ -9,17 +9,23 @@ import {
   createTemporaryDirectory,
   createTemporaryEnvironment,
 } from '../../core/__tests__/helpers/resources.ts';
+import type { GitSha } from '../../core/types.ts';
 
 const require = createRequire(import.meta.url);
-const { findMatchingWindowIdentity, getWindowIdentity, getWindowIdentityForRepositoryState } =
-  require('../window-identity.cjs') as {
-    findMatchingWindowIdentity: (
-      identity: { key: string } | null,
-      existingIdentities: ReadonlyMap<number, { key: string } | null>,
-    ) => number | null;
-    getWindowIdentity: typeof import('../window-identity.cjs').getWindowIdentity;
-    getWindowIdentityForRepositoryState: typeof import('../window-identity.cjs').getWindowIdentityForRepositoryState;
-  };
+const {
+  findMatchingWindowIdentity,
+  getWindowIdentity,
+  getWindowIdentityForRepositoryState,
+  storeResolvedWindowState,
+} = require('../window-identity.cjs') as {
+  findMatchingWindowIdentity: (
+    identity: { key: string } | null,
+    existingIdentities: ReadonlyMap<number, { key: string } | null>,
+  ) => number | null;
+  getWindowIdentity: typeof import('../window-identity.cjs').getWindowIdentity;
+  getWindowIdentityForRepositoryState: typeof import('../window-identity.cjs').getWindowIdentityForRepositoryState;
+  storeResolvedWindowState: typeof import('../window-identity.cjs').storeResolvedWindowState;
+};
 
 const execFileAsync = promisify(execFile);
 
@@ -245,7 +251,7 @@ test(
     expect(
       getWindowIdentityForRepositoryState({
         root: repository.path,
-        source: { ref: head, type: 'commit' },
+        source: { sha: head as GitSha, type: 'commit' },
       }),
     ).toMatchObject({
       repositoryRoot: await realpath(repository.path),
@@ -303,7 +309,12 @@ test('window identities distinguish branch history launches', async () => {
   expect(
     (
       await getWindowIdentity(directory.path, {
-        source: { baseRef: head, headRef: nextHead, ref: 'feature', type: 'branch-diff' },
+        source: {
+          baseSha: head as GitSha,
+          headSha: nextHead as GitSha,
+          ref: 'feature',
+          type: 'branch-diff',
+        },
       })
     )?.sourceKey,
   ).toBe(`branch-diff:feature:${head}:${nextHead}`);
@@ -322,7 +333,7 @@ test('window identities normalize GitHub pull request sources', async () => {
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:nkzw-tech/codiff#8');
+  ).toBe('pull-request:github:github.com:nkzw-tech/codiff#8');
   expect(
     (
       await getWindowIdentity(directory.path, {
@@ -360,7 +371,7 @@ test('window identities normalize pull request URLs copied from a review tab', a
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:nkzw-tech/codiff#8');
+  ).toBe('pull-request:github:github.com:nkzw-tech/codiff#8');
   expect(
     (
       await getWindowIdentity(directory.path, {
@@ -370,7 +381,7 @@ test('window identities normalize pull request URLs copied from a review tab', a
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:gitlab:gitlab.example.com/group/subgroup/project#8');
+  ).toBe('pull-request:gitlab:gitlab.example.com:group/subgroup/project#8');
 });
 
 test('window identities normalize GitLab merge request sources', async () => {
@@ -386,7 +397,7 @@ test('window identities normalize GitLab merge request sources', async () => {
         },
       })
     )?.sourceKey,
-  ).toBe('pull-request:gitlab:gitlab.example.com/group/subgroup/project#8');
+  ).toBe('pull-request:gitlab:gitlab.example.com:group/subgroup/project#8');
 });
 
 test('window identity matching requires exact identity matches', () => {
@@ -408,4 +419,50 @@ test('window identity matching requires exact identity matches', () => {
   expect(findMatchingWindowIdentity(null, new Map([[1, { key: 'repo-a\0working-tree' }]]))).toBe(
     null,
   );
+});
+
+test('retargeting one viewport allows duplicate working-tree identities', () => {
+  const existingWorkingTreeIdentity = {
+    key: '/repo\0working-tree',
+    repositoryRoot: '/repo',
+    sourceKey: 'working-tree',
+  };
+  const identities = new Map([
+    [
+      1,
+      {
+        key: '/repo\0pull-request:example/repo#12',
+        repositoryRoot: '/repo',
+        sourceKey: 'pull-request:example/repo#12',
+      },
+    ],
+    [2, existingWorkingTreeIdentity],
+  ]);
+  const launchOptions = new Map([
+    [1, { repositoryPathProvided: true, walkthrough: false }],
+    [
+      2,
+      {
+        repositoryPathProvided: true,
+        source: { type: 'working-tree' as const },
+        walkthrough: false,
+      },
+    ],
+  ]);
+  const repositories = new Map([
+    [1, '/repo'],
+    [2, '/repo'],
+  ]);
+
+  const identity = storeResolvedWindowState(
+    1,
+    { root: '/repo', source: { type: 'working-tree' } },
+    { identities, launchOptions, repositories },
+  );
+
+  expect(identity?.sourceKey).toBe('working-tree');
+  expect(identities.get(1)?.sourceKey).toBe('working-tree');
+  expect(identities.get(2)).toBe(existingWorkingTreeIdentity);
+  expect(launchOptions.get(1)?.source).toEqual({ type: 'working-tree' });
+  expect(findMatchingWindowIdentity(identity, identities)).toBe(1);
 });

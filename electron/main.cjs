@@ -1,5 +1,7 @@
 // @ts-check
 
+const electronProcessStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
+
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { basename, dirname, join, relative, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -15,14 +17,23 @@ const {
   screen,
   shell,
 } = require('electron');
+const {
+  configureCommandLog,
+  recordCommandMilestone,
+  runWithCommandAction,
+  startCommandAction,
+} = require('./command-log.cjs');
+
+app.setName('Codiff');
 const squirrelStartup = require('electron-squirrel-startup');
 const {
   listRepositoryHistory,
-  readDiffImageContent,
-  readDiffSectionContent,
   readGitIdentity,
   readRepositoryState,
+  readRevisionContent,
+  readReviewComments,
   readWalkthroughRepositoryState,
+  runWithCommandSignal,
   setPullRequestFileViewed,
   submitPullRequestComment,
   submitPullRequestReview,
@@ -85,7 +96,7 @@ const {
   findMatchingWindowIdentity,
   getReviewHandoffKey,
   getWindowIdentity,
-  getWindowIdentityForRepositoryState,
+  storeResolvedWindowState,
 } = require('./window-identity.cjs');
 const { createPendingCommentsClipboardController } = require('./pending-comments.cjs');
 const {
@@ -109,10 +120,13 @@ const {
   writeWindowState,
 } = require('./window-state.cjs');
 const {
+  NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
   assertWalkthroughHunkIdsResolve,
+  buildNarrativeWalkthroughPrompt,
+  createNarrativeWalkthroughGenerationRequest,
   getNarrativeWalkthroughCacheKey,
+  narrativeWalkthroughResponseSchema,
   normalizeNarrativeWalkthrough,
-  readNarrativeWalkthrough,
   resolveNarrativeWalkthroughModel,
 } = require('./narrative-walkthrough.cjs');
 const {
@@ -126,6 +140,15 @@ const {
   readSharedWalkthrough,
   writeSharedWalkthrough,
 } = require('./review-state.cjs');
+const { runWalkthroughGenerationTasks } = require('./walkthrough-generation-bridge.cjs');
+const {
+  createWalkthroughGenerationCoordinator,
+} = require('./walkthrough-generation-coordinator.cjs');
+const { getWalkthroughGenerationCacheKey } = require('./walkthrough-generation-cache-key.cjs');
+const {
+  invokeWalkthroughModel,
+  parseStructuredModelResponse,
+} = require('./walkthrough-model-invocation.cjs');
 const { readStoredWalkthrough, writeStoredWalkthrough } = require('./walkthrough-store.cjs');
 const { uploadSharedSnapshot } = require('./shared-walkthrough-upload.cjs');
 const {
@@ -144,6 +167,7 @@ const {
 const { readRepositoryFile, writeRepositoryFile } = require('./repository-file.cjs');
 const {
   createRepositoryWatcherCoordinator,
+  getRepositoryWatcherInitialSnapshot,
   readRepositoryWatcherSnapshot,
 } = require('./repository-watcher.cjs');
 const { getPlanReviewPath, readPlanReview, writePlanReview } = require('./plan-review.cjs');
@@ -170,6 +194,8 @@ const windowRevealControllers = new Map();
 const windowIdentities = new Map();
 /** @type {Map<number, string>} */
 const windowRepositories = new Map();
+/** @type {Map<number, Map<string, AbortController>>} */
+const diffContentRequests = new Map();
 const windowDraftScopes = new Map();
 /** @type {Map<number, CodiffLaunchOptions>} */
 const windowLaunchOptions = new Map();
@@ -182,6 +208,7 @@ const windowHandoffKeys = new Map();
 const windowRepositoryRequests = new Map();
 /** @type {Map<number, number>} */
 const walkthroughProgressGenerations = new Map();
+const walkthroughGenerationCoordinator = createWalkthroughGenerationCoordinator();
 /** @type {Map<number, string>} */
 const planInitialVersions = new Map();
 /** @type {Set<number>} */
@@ -192,6 +219,8 @@ const markdownDocumentWatchers = new Map();
 const completedPlanWindows = new Set();
 /** @type {Set<import('electron').BrowserWindow>} */
 const openWindows = new Set();
+/** @type {Map<number, ReturnType<typeof startCommandAction>>} */
+const initialLoadActions = new Map();
 const pendingCommentsClipboardController = createPendingCommentsClipboardController({ clipboard });
 /** @type {CodiffConfig} */
 let config = createDefaultConfig();
@@ -207,6 +236,13 @@ let initialModelDiscoveryScheduled = false;
 let codexModels;
 /** @type {Promise<void> | undefined} */
 let codexModelDiscovery;
+
+/** @template Value @param {number} webContentsId @param {() => Value} callback */
+const runInInitialLoadAction = (webContentsId, callback) => {
+  const action = initialLoadActions.get(webContentsId);
+  return action ? action.run(callback) : callback();
+};
+
 const skillInstallers = createSkillInstallers({
   app,
   dialog,
@@ -230,20 +266,56 @@ const getActiveAgent = () => {
     ? resolveWindowAgent(focusedWindow.webContents.id)
     : getAgent(config.settings.agentBackend);
 };
+const abortDiffContentRequests = (webContentsId) => {
+  const requests = diffContentRequests.get(webContentsId);
+  if (!requests) {
+    return;
+  }
+  diffContentRequests.delete(webContentsId);
+  for (const controller of requests.values()) {
+    controller.abort(new DOMException('Diff content request canceled.', 'AbortError'));
+  }
+};
 
-/** @param {string} repositoryPath @param {ReviewSource} [source] */
-const readRepositoryStateWithConfig = (repositoryPath, source) =>
+const runDiffContentRequest = async (event, request, read) => {
+  const requestId =
+    typeof request?.requestId === 'string' && request.requestId
+      ? request.requestId
+      : `legacy:${Date.now()}:${Math.random()}`;
+  const webContentsId = event.sender.id;
+  const requests = diffContentRequests.get(webContentsId) ?? new Map();
+  diffContentRequests.set(webContentsId, requests);
+  requests
+    .get(requestId)
+    ?.abort(new DOMException('Diff content request superseded.', 'AbortError'));
+  const controller = new AbortController();
+  requests.set(requestId, controller);
+  try {
+    return await runWithCommandSignal(controller.signal, read);
+  } finally {
+    if (requests.get(requestId) === controller) {
+      requests.delete(requestId);
+    }
+    if (requests.size === 0) {
+      diffContentRequests.delete(webContentsId);
+    }
+  }
+};
+
+/** @param {string} repositoryPath @param {ReviewSource} [source] @param {string} [repositoryRoot] */
+const readRepositoryStateWithConfig = (repositoryPath, source, repositoryRoot) =>
   readRepositoryState(repositoryPath, source, {
+    repositoryRoot,
     showWhitespace: config.settings.showWhitespace,
   });
 
-/** @param {string} repositoryPath @param {CodiffLaunchOptions} launchOptions */
-const readInitialRepositoryStateWithConfig = (repositoryPath, launchOptions) =>
+/** @param {string} repositoryPath @param {CodiffLaunchOptions} launchOptions @param {string} [repositoryRoot] */
+const readInitialRepositoryStateWithConfig = (repositoryPath, launchOptions, repositoryRoot) =>
   launchOptions.walkthrough && !launchOptions.walkthroughFile
     ? readWalkthroughRepositoryState(repositoryPath, launchOptions.source, {
         showWhitespace: config.settings.showWhitespace,
       })
-    : readRepositoryStateWithConfig(repositoryPath, launchOptions.source);
+    : readRepositoryStateWithConfig(repositoryPath, launchOptions.source, repositoryRoot);
 
 /** @param {number} webContentsId */
 const resolveWindowAgent = (webContentsId) => {
@@ -322,23 +394,16 @@ const setInitialRepositoryState = (id, options, state) => {
 
 /** @param {number} webContentsId @param {RepositoryState} state */
 const storeResolvedRepositoryState = (webContentsId, state) => {
-  windowRepositories.set(webContentsId, state.root);
+  storeResolvedWindowState(webContentsId, state, {
+    identities: windowIdentities,
+    launchOptions: windowLaunchOptions,
+    repositories: windowRepositories,
+  });
   const browserWindow = BrowserWindow.getAllWindows().find(
     (window) => window.webContents.id === webContentsId,
   );
   if (browserWindow && !browserWindow.isDestroyed()) {
     browserWindow.setTitle(getRepositoryWindowTitle(state));
-  }
-  const launchOptions = windowLaunchOptions.get(webContentsId);
-  if (launchOptions) {
-    windowLaunchOptions.set(webContentsId, {
-      ...launchOptions,
-      source: state.source,
-    });
-  }
-  const identity = getWindowIdentityForRepositoryState(state);
-  if (identity) {
-    windowIdentities.set(webContentsId, identity);
   }
 };
 
@@ -687,8 +752,12 @@ const beginRepositorySelfWrite = (webContentsId, path) =>
 const finishRepositorySelfWrite = (token, version) =>
   repositoryWatcherCoordinator.finishWrite(token, version);
 
-/** @param {import('electron').BrowserWindow} browserWindow @param {string} repositoryPath */
-const startRepositoryWatcher = (browserWindow, repositoryPath) => {
+/**
+ * @param {import('electron').BrowserWindow} browserWindow
+ * @param {string} repositoryPath
+ * @param {Promise<{head: string; pathSignatures: Record<string, string>; pathVersions: Record<string, string>; root: string; signature: string}> | undefined} initialSnapshot
+ */
+const startRepositoryWatcher = (browserWindow, repositoryPath, initialSnapshot) => {
   const webContentsId = browserWindow.webContents.id;
   void repositoryWatcherCoordinator.attach({
     getState: () => ({
@@ -697,6 +766,7 @@ const startRepositoryWatcher = (browserWindow, repositoryPath) => {
         !browserWindow.isDestroyed() && browserWindow.isVisible() && !browserWindow.isMinimized(),
     }),
     id: webContentsId,
+    initialSnapshot,
     notify: (root) => {
       if (!browserWindow.isDestroyed()) {
         browserWindow.webContents.send('codiff:repositoryChanged', { root });
@@ -1140,6 +1210,7 @@ ipcMain.on(
  * @param {string} repositoryPath
  * @param {CodiffLaunchOptions} [launchOptions]
  * @param {WindowIdentity | null} [identity]
+ * @param {ReturnType<typeof startCommandAction>} initialLoadAction
  * @param {Promise<RepositoryState>} [preloadedRepositoryState]
  * @returns {import('electron').BrowserWindow}
  */
@@ -1147,6 +1218,7 @@ const createWindow = (
   repositoryPath,
   launchOptions = { repositoryPathProvided: true, walkthrough: false },
   identity = null,
+  initialLoadAction,
   preloadedRepositoryState = undefined,
 ) => {
   const savedState = readWindowState();
@@ -1202,6 +1274,7 @@ const createWindow = (
     webContentsId,
     createWindowRevealController(window, useStartupOpacity),
   );
+  initialLoadActions.set(webContentsId, initialLoadAction);
   openWindows.add(window);
   if (identity) {
     windowIdentities.set(webContentsId, identity);
@@ -1211,13 +1284,31 @@ const createWindow = (
   const initialRepositoryStatePromise = launchOptions.planFile
     ? null
     : preloadedRepositoryState ||
-      readInitialRepositoryStateWithConfig(repositoryPath, launchOptions);
-  const initialRepositoryState = initialRepositoryStatePromise?.then((state) => {
-    if (!window.isDestroyed()) {
-      storeResolvedRepositoryState(webContentsId, state);
-    }
-    return state;
-  });
+      initialLoadAction.run(() =>
+        readInitialRepositoryStateWithConfig(
+          repositoryPath,
+          launchOptions,
+          identity?.repositoryRoot,
+        ),
+      );
+  const initialRepositoryState = initialRepositoryStatePromise?.then(
+    (state) => {
+      recordCommandMilestone('repository-review-state-available', {
+        actionId: initialLoadAction.id,
+      });
+      if (!window.isDestroyed()) {
+        storeResolvedRepositoryState(webContentsId, state);
+      }
+      return state;
+    },
+    (error) => {
+      initialLoadAction.finish({ error });
+      if (initialLoadActions.get(webContentsId) === initialLoadAction) {
+        initialLoadActions.delete(webContentsId);
+      }
+      throw error;
+    },
+  );
   initialRepositoryState?.catch(() => {});
   if (initialRepositoryState) {
     setInitialRepositoryState(webContentsId, launchOptions, initialRepositoryState);
@@ -1234,7 +1325,7 @@ const createWindow = (
           (state.source.type === 'working-tree' || state.source.type === 'branch-working-tree') &&
           !window.isDestroyed()
         ) {
-          startRepositoryWatcher(window, state.root);
+          startRepositoryWatcher(window, state.root, getRepositoryWatcherInitialSnapshot(state));
         }
       })
       .catch(() => {});
@@ -1254,6 +1345,12 @@ const createWindow = (
   window.on('minimize', () => repositoryWatcherCoordinator.visibilityChanged(webContentsId));
   window.on('restore', () => repositoryWatcherCoordinator.focus(webContentsId));
   window.on('show', () => repositoryWatcherCoordinator.focus(webContentsId));
+  window.once('ready-to-show', () => {
+    if (launchOptions.planFile) {
+      initialLoadAction.finish();
+      initialLoadActions.delete(webContentsId);
+    }
+  });
   let allowClose = false;
   let copyingPendingCommentsBeforeClose = false;
   window.webContents.on('will-prevent-unload', (event) => {
@@ -1316,6 +1413,8 @@ const createWindow = (
     });
   });
   window.on('closed', () => {
+    initialLoadActions.get(webContentsId)?.cancel();
+    initialLoadActions.delete(webContentsId);
     openWindows.delete(window);
     definitionSearchCoordinator.cancel(webContentsId);
     repositoryWatcherCoordinator.detach(webContentsId);
@@ -1323,6 +1422,11 @@ const createWindow = (
     completedPlanWindows.delete(webContentsId);
     planInitialVersions.delete(webContentsId);
     readyPlanWindows.delete(webContentsId);
+    walkthroughGenerationCoordinator.clear(
+      webContentsId,
+      new Error('The walkthrough window was closed.'),
+    );
+    abortDiffContentRequests(webContentsId);
     windowIdentities.delete(webContentsId);
     windowRevealControllers.delete(webContentsId);
     windowInitialRepositoryStates.delete(webContentsId);
@@ -1337,8 +1441,22 @@ const createWindow = (
       Menu.setApplicationMenu(buildApplicationMenu());
     }
   });
+  window.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => {
+    if (isMainFrame) {
+      abortDiffContentRequests(webContentsId);
+      walkthroughGenerationCoordinator.clear(
+        webContentsId,
+        new Error('The walkthrough renderer was reloaded.'),
+      );
+    }
+  });
   window.webContents.on('render-process-gone', () => {
     definitionSearchCoordinator.cancel(webContentsId);
+    walkthroughGenerationCoordinator.clear(
+      webContentsId,
+      new Error('The walkthrough renderer process exited.'),
+    );
+    abortDiffContentRequests(webContentsId);
     writePlanResult(webContentsId, 'canceled');
   });
   window.webContents.on(
@@ -1406,7 +1524,9 @@ const focusWindow = (window) => {
 /** @param {number} webContentsId */
 const getWalkthroughShareContext = async (webContentsId) => {
   const repositoryPath = windowRepositories.get(webContentsId) || getLaunchPath();
-  const uploader = await readGitIdentity(repositoryPath);
+  const uploader = await runInInitialLoadAction(webContentsId, () =>
+    readGitIdentity(repositoryPath),
+  );
 
   return {
     target: resolveWalkthroughShareTarget({
@@ -1486,13 +1606,23 @@ const focusOrCreateWindow = async (
   launchOptions = { repositoryPathProvided: true, walkthrough: false },
   preloadedRepositoryState = undefined,
 ) => {
+  const initialLoadAction = startCommandAction({
+    command: 'initial-load',
+    cwd: repositoryPath,
+    details: {
+      explicitSource: Boolean(launchOptions.source),
+      sourceType: launchOptions.source?.type,
+    },
+  });
   if (launchOptions.source?.type === 'range' && !launchOptions.planFile) {
     if (!openWindows.size) {
       // Open the first window while Git reads the range. A second launch can match it once loaded.
       const state =
         preloadedRepositoryState ??
-        readInitialRepositoryStateWithConfig(repositoryPath, launchOptions);
-      const window = createWindow(repositoryPath, launchOptions, null, state);
+        initialLoadAction.run(() =>
+          readInitialRepositoryStateWithConfig(repositoryPath, launchOptions),
+        );
+      const window = createWindow(repositoryPath, launchOptions, null, initialLoadAction, state);
       firstRangeWindowReady = state.then(
         () => {},
         () => {},
@@ -1504,7 +1634,7 @@ const focusOrCreateWindow = async (
   const identity =
     preloadedRepositoryState && launchOptions.source?.type === 'range'
       ? getWindowIdentityForRepositoryState(await preloadedRepositoryState)
-      : await getWindowIdentity(repositoryPath, launchOptions);
+      : await initialLoadAction.run(() => getWindowIdentity(repositoryPath, launchOptions));
   if (identity?.range) {
     launchOptions = { ...launchOptions, source: identity.range };
   }
@@ -1518,6 +1648,8 @@ const focusOrCreateWindow = async (
     const matchingWebContentsId = matchingWindow.webContents.id;
     if (launchOptions.planFile || launchOptions.walkthrough || launchOptions.walkthroughFile) {
       walkthroughLaunchController.clear(matchingWebContentsId);
+      initialLoadActions.get(matchingWebContentsId)?.cancel();
+      initialLoadActions.set(matchingWebContentsId, initialLoadAction);
       windowRepositories.set(matchingWebContentsId, identity?.repositoryRoot || repositoryPath);
       windowLaunchOptions.set(matchingWebContentsId, launchOptions);
       if (launchOptions.planFile) {
@@ -1525,11 +1657,27 @@ const focusOrCreateWindow = async (
         readyPlanWindows.delete(matchingWebContentsId);
         windowInitialRepositoryStates.delete(matchingWebContentsId);
       } else {
-        setInitialRepositoryState(
-          matchingWebContentsId,
-          launchOptions,
+        const initialState =
           preloadedRepositoryState ||
-            readInitialRepositoryStateWithConfig(repositoryPath, launchOptions),
+          initialLoadAction.run(() =>
+            readInitialRepositoryStateWithConfig(
+              repositoryPath,
+              launchOptions,
+              identity?.repositoryRoot,
+            ),
+          );
+        setInitialRepositoryState(matchingWebContentsId, launchOptions, initialState);
+        initialState.then(
+          () =>
+            recordCommandMilestone('repository-review-state-available', {
+              actionId: initialLoadAction.id,
+            }),
+          (error) => {
+            initialLoadAction.finish({ error });
+            if (initialLoadActions.get(matchingWebContentsId) === initialLoadAction) {
+              initialLoadActions.delete(matchingWebContentsId);
+            }
+          },
         );
       }
       if (identity) {
@@ -1538,7 +1686,16 @@ const focusOrCreateWindow = async (
       if (matchingWindow.isFocused()) {
         refreshActiveAgentMenu();
       }
+      walkthroughGenerationCoordinator.clear(
+        matchingWebContentsId,
+        new Error('The walkthrough window was retargeted.'),
+      );
+      abortDiffContentRequests(matchingWebContentsId);
       matchingWindow.reload();
+      if (launchOptions.planFile) {
+        initialLoadAction.finish();
+        initialLoadActions.delete(matchingWebContentsId);
+      }
     } else {
       const current = windowLaunchOptions.get(matchingWebContentsId) ?? launchOptions;
       const next = applyAgentLaunchOverride(current, launchOptions, config.settings.agentBackend);
@@ -1557,12 +1714,19 @@ const focusOrCreateWindow = async (
         );
         if (matchingWindow.isFocused()) refreshActiveAgentMenu();
       }
+      initialLoadAction.finish();
     }
     focusWindow(matchingWindow);
     return matchingWindow;
   }
 
-  return createWindow(repositoryPath, launchOptions, identity, preloadedRepositoryState);
+  return createWindow(
+    repositoryPath,
+    launchOptions,
+    identity,
+    initialLoadAction,
+    preloadedRepositoryState,
+  );
 };
 
 const walkthroughLaunchController = createWalkthroughLaunchController({
@@ -1658,6 +1822,11 @@ if (!initialLaunchOptions || !lock) {
   app.quit();
 } else {
   app.setName('Codiff');
+  configureCommandLog(app.getPath('logs'), { processStartedAt: electronProcessStartedAt });
+  recordCommandMilestone('electron-process-start', {
+    monotonicMs: 0,
+    timestamp: electronProcessStartedAt,
+  });
 
   const startup = app.whenReady().then(() => {
     migrateFromPreferences(app.getPath('userData'), normalizeOpenAIModel);
@@ -1855,7 +2024,9 @@ ipcMain.handle('codiff:getRepositoryState', async (event, source) => {
   if (windowRepositoryRequests.get(event.sender.id) === request) {
     storeResolvedRepositoryState(event.sender.id, state);
     rememberLastRepositoryPath(state.root);
-    void resetRepositoryWatcher(event.sender.id, state.root);
+    if (!initialState) {
+      void resetRepositoryWatcher(event.sender.id, state.root);
+    }
   }
   const scope = draftScope(state);
   if (windowRepositoryRequests.get(event.sender.id) === request)
@@ -2035,7 +2206,14 @@ ipcMain.handle('codiff:installTerminalHelper', async (event) => {
   return getTerminalHelperStatus();
 });
 
+ipcMain.handle('codiff:cancelNarrativeWalkthrough', (event) => {
+  const progressGeneration = (walkthroughProgressGenerations.get(event.sender.id) || 0) + 1;
+  walkthroughProgressGenerations.set(event.sender.id, progressGeneration);
+  walkthroughGenerationCoordinator.cancel(event.sender.id, new Error('The review source changed.'));
+});
+
 ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) => {
+  const abortController = walkthroughGenerationCoordinator.begin(event.sender.id);
   const progressGeneration = (walkthroughProgressGenerations.get(event.sender.id) || 0) + 1;
   walkthroughProgressGenerations.set(event.sender.id, progressGeneration);
   const reportProgress = createWalkthroughProgressReporter(
@@ -2044,6 +2222,7 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
   );
 
   try {
+    reportProgress({ phase: 'preparing', summary: 'Loading review state.' });
     const agent = await resolveRequestAgent(event.sender.id);
     const launchOptions = windowLaunchOptions.get(event.sender.id);
     const handoffKeys = windowHandoffKeys.get(event.sender.id);
@@ -2060,7 +2239,10 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
     const state =
       initialWalkthrough?.state ??
-      (await readRepositoryStateWithConfig(repositoryPath, source || launchOptions?.source));
+      (await runWithCommandSignal(abortController.signal, () =>
+        readRepositoryStateWithConfig(repositoryPath, source || launchOptions?.source),
+      ));
+    abortController.signal.throwIfAborted();
     const sessionOptions = await getReviewHandoffOptions(agent, launchOptions, handoffKeys, state);
     if (initialWalkthrough) {
       const sessionContext = await Promise.resolve(readSessionContext(sessionOptions)).catch(
@@ -2077,17 +2259,32 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     }
     const walkthroughFile = sessionOptions?.walkthroughFile;
     if (walkthroughFile) {
+      let contents;
       let input;
       try {
-        input = JSON.parse(readFileSync(walkthroughFile, 'utf8'));
+        contents = readFileSync(walkthroughFile, 'utf8');
       } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         return { reason: `Could not read walkthrough file: ${detail}`, status: 'unavailable' };
       }
       const sessionContext = await Promise.resolve(readSessionContext(sessionOptions)).catch(
         () => null,
       );
+      abortController.signal.throwIfAborted();
       try {
+        input = JSON.parse(contents);
+      } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        return { reason: `Could not read walkthrough file: ${detail}`, status: 'unavailable' };
+      }
+      try {
+        abortController.signal.throwIfAborted();
         assertWalkthroughHunkIdsResolve(input, state.files);
         return {
           status: 'ready',
@@ -2101,6 +2298,9 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
           }),
         };
       } catch (error) {
+        if (abortController.signal.aborted) {
+          throw abortController.signal.reason;
+        }
         const detail = error instanceof Error ? error.message : String(error);
         // The usual cause of an unanchored working-tree walkthrough is that the
         // changes were committed (or reverted) after it was authored. Surface a
@@ -2121,6 +2321,7 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       sessionOptions?.walkthroughContext,
       await readSessionContext(sessionOptions),
     );
+    abortController.signal.throwIfAborted();
     const agentOptions = getAgentOptions(agent);
     const walkthroughModel = resolveNarrativeWalkthroughModel(
       state,
@@ -2147,14 +2348,25 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
                 : undefined,
             walkthroughPrompt,
           );
-    const cacheKey = getNarrativeWalkthroughCacheKey(
-      state,
-      agent,
-      walkthroughModel,
-      walkthroughContext,
-      walkthroughPrompt,
-      agentOptions.reasoningEffort,
-    );
+    const modelCandidates = agent.getModelCandidates(walkthroughModel);
+    const profile = {
+      agent: agent.id,
+      authoringVersion: NARRATIVE_WALKTHROUGH_AUTHORING_VERSION,
+      modelCandidates,
+    };
+    const cacheRequest = {
+      prompt: buildNarrativeWalkthroughPrompt(
+        state,
+        walkthroughContext,
+        agent.label,
+        walkthroughPrompt,
+      ),
+      responseSchema: narrativeWalkthroughResponseSchema,
+    };
+    const cacheKey = getWalkthroughGenerationCacheKey({
+      profile,
+      request: cacheRequest,
+    });
     if (!options?.force) {
       const input = readSharedWalkthrough(
         sharedKey(walkthroughModel, agentOptions.reasoningEffort),
@@ -2176,6 +2388,13 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
       }
       const cachedWalkthrough = readStoredWalkthrough(cacheKey);
       if (cachedWalkthrough) {
+        reportProgress({
+          completed: 1,
+          phase: 'combining',
+          summary: 'Loaded the cached walkthrough.',
+          total: 1,
+          units: [{ id: 'narrative', label: 'Walkthrough narrative', status: 'ready' }],
+        });
         return {
           status: 'ready',
           walkthrough: {
@@ -2195,47 +2414,125 @@ ipcMain.handle('codiff:getNarrativeWalkthrough', async (event, source, options) 
     let generatedModel = walkthroughModel;
     let generatedEffort = agentOptions.reasoningEffort;
     const onModelFallback = agentOptions.onModelFallback;
-    const result = await readNarrativeWalkthrough(
+    const generationRequest = createNarrativeWalkthroughGenerationRequest(
       state,
       agent,
-      {
-        ...agentOptions,
-        model: walkthroughModel,
-        onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
-          generatedEffort = fallbackEffort ?? generatedEffort;
-          generatedModel = fallbackModel;
-          await onModelFallback(fallbackModel, originalModel, fallbackEffort);
-        },
-        onProgress: reportProgress,
-      },
       walkthroughContext,
       walkthroughPrompt,
       options?.previousWalkthrough,
     );
-    if (result.status === 'ready' && result.walkthrough) {
-      const generatedCacheKey = getNarrativeWalkthroughCacheKey(
-        state,
-        agent,
-        generatedModel,
-        walkthroughContext,
-        walkthroughPrompt,
-        generatedEffort,
-      );
+    let notFoundCode;
+    const result = await runWalkthroughGenerationTasks({
+      onProgress: reportProgress,
+      reusableComponents: walkthroughGenerationCoordinator.getReusable(
+        event.sender.id,
+        cacheKey,
+        options?.force,
+      ),
+      signal: abortController.signal,
+      tasks: [
+        {
+          id: 'narrative',
+          identity: cacheKey,
+          label: 'Walkthrough narrative',
+          profile,
+          run: async ({ profile: taskProfile, semanticInput, signal }) => {
+            try {
+              reportProgress('agent-generation');
+              const invocation = await invokeWalkthroughModel({
+                agent,
+                agentOptions: {
+                  ...agentOptions,
+                  onModelFallback: async (fallbackModel, originalModel, fallbackEffort) => {
+                    generatedEffort = fallbackEffort ?? generatedEffort;
+                    generatedModel = fallbackModel;
+                    await onModelFallback?.(fallbackModel, originalModel, fallbackEffort);
+                  },
+                  onProgress: reportProgress,
+                },
+                outputName: generationRequest.outputName,
+                profile: taskProfile,
+                prompt: semanticInput.prompt,
+                repoRoot: state.root,
+                schema: generationRequest.schema,
+                signal,
+                timeoutMessage: generationRequest.timeoutMessage,
+                timeoutMs: generationRequest.timeoutMs,
+              });
+              reportProgress('response-received');
+              const walkthrough = normalizeNarrativeWalkthrough(
+                parseStructuredModelResponse(invocation.response),
+                state.files,
+                {
+                  agent: agent.id,
+                  branch: state.branch,
+                  generatedAt: invocation.generationMetadata.generatedAt,
+                  root: state.root,
+                  source: state.source,
+                },
+                generationRequest.hunkIdByAlias,
+              );
+              if (walkthroughContext && !walkthrough.context) {
+                walkthrough.context = walkthroughContext;
+              }
+              return { generationMetadata: invocation.generationMetadata, output: walkthrough };
+            } catch (error) {
+              if (agent.isNotFoundError(error)) {
+                notFoundCode = agent.notFoundCode;
+              }
+              throw error;
+            }
+          },
+          semanticInput: { prompt: generationRequest.prompt },
+        },
+      ],
+    });
+    walkthroughGenerationCoordinator.retain(
+      event.sender.id,
+      abortController,
+      cacheKey,
+      result.components,
+    );
+    if (result.status === 'ready') {
+      const walkthrough = result.components.find(
+        (component) => component.identity === cacheKey,
+      )?.output;
+      if (!walkthrough) {
+        throw new Error('Walkthrough generation completed without a validated narrative.');
+      }
+      abortController.signal.throwIfAborted();
       try {
-        const cacheableWalkthrough = { ...result.walkthrough };
+        const cacheableWalkthrough = { ...walkthrough };
         delete cacheableWalkthrough.context;
-        writeStoredWalkthrough(generatedCacheKey, cacheableWalkthrough);
-        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), result.walkthrough);
+        writeStoredWalkthrough(cacheKey, cacheableWalkthrough);
+        writeSharedWalkthrough(sharedKey(generatedModel, generatedEffort), walkthrough);
       } catch {
         // Caching is optional; a filesystem failure must not hide a generated result.
       }
+      return { status: 'ready', walkthrough };
     }
-    return result;
-  } catch (error) {
     return {
-      reason: error instanceof Error ? error.message : String(error),
+      ...(notFoundCode ? { code: notFoundCode } : {}),
+      reason: result.reason,
       status: 'unavailable',
     };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    reportProgress({
+      completed: 0,
+      phase: 'generating',
+      summary: 'Walkthrough generation failed.',
+      total: 1,
+      units: [
+        { detail: reason, id: 'narrative', label: 'Walkthrough narrative', status: 'failed' },
+      ],
+    });
+    return {
+      reason,
+      status: 'unavailable',
+    };
+  } finally {
+    walkthroughGenerationCoordinator.finish(event.sender.id, abortController);
   }
 });
 
@@ -2302,15 +2599,24 @@ ipcMain.handle('codiff:askReviewAssistant', async (event, request) => {
 
 ipcMain.handle('codiff:createWalkthroughCommit', async (event, request) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  const result = await createWalkthroughCommit(repositoryPath, request, (chunk) => {
-    if (!event.sender.isDestroyed()) {
-      event.sender.send('codiff:walkthroughCommitOutput', chunk);
-    }
-  });
-  if (result.status === 'committed') {
-    await resetRepositoryWatcher(event.sender.id, repositoryPath);
-  }
-  return result;
+  return runWithCommandAction(
+    {
+      command: 'walkthrough-commit',
+      cwd: repositoryPath,
+      details: { fileCount: Array.isArray(request?.paths) ? request.paths.length : 0 },
+    },
+    async () => {
+      const result = await createWalkthroughCommit(repositoryPath, request, (chunk) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('codiff:walkthroughCommitOutput', chunk);
+        }
+      });
+      if (result.status === 'committed') {
+        await resetRepositoryWatcher(event.sender.id, repositoryPath);
+      }
+      return result;
+    },
+  );
 });
 
 ipcMain.handle('codiff:updateWalkthroughCommitMessage', async (event, request) => {
@@ -2342,11 +2648,23 @@ ipcMain.handle('codiff:submitPullRequestComment', async (event, request) => {
 
 ipcMain.handle('codiff:submitPullRequestReview', async (event, request) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return publishDrafts(
-    draftScope({ root: repositoryPath, source: request.source }),
-    request.drafts,
-    () => submitPullRequestReview(repositoryPath, request),
-  );
+  try {
+    return await publishDrafts(
+      draftScope({ root: repositoryPath, source: request.source }),
+      request.drafts,
+      () => submitPullRequestReview(repositoryPath, request),
+      (result) =>
+        result.status === 'submitted'
+          ? new Set((request.drafts ?? []).map(({ id }) => id))
+          : new Set(result.submittedDraftIds),
+    );
+  } catch (error) {
+    return {
+      reason: error instanceof Error ? error.message : String(error),
+      status: 'failed',
+      submittedDraftIds: [],
+    };
+  }
 });
 
 ipcMain.handle('codiff:setPullRequestFileViewed', async (event, request) => {
@@ -2354,22 +2672,41 @@ ipcMain.handle('codiff:setPullRequestFileViewed', async (event, request) => {
   return setPullRequestFileViewed(repositoryPath, request);
 });
 
-ipcMain.handle('codiff:getDiffSectionContent', async (event, request) => {
+ipcMain.handle('codiff:readRevisionContent', async (event, request) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return readDiffSectionContent(repositoryPath, {
-    ...request,
-    showWhitespace: request?.showWhitespace ?? config.settings.showWhitespace,
-  });
+  return runDiffContentRequest(event, request, () => readRevisionContent(repositoryPath, request));
 });
 
-ipcMain.handle('codiff:getDiffImageContent', async (event, request) => {
-  const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return readDiffImageContent(repositoryPath, request);
+ipcMain.on('codiff:cancelDiffContentRequest', (event, requestId) => {
+  if (typeof requestId !== 'string') {
+    return;
+  }
+  diffContentRequests
+    .get(event.sender.id)
+    ?.get(requestId)
+    ?.abort(new DOMException('Diff content request canceled.', 'AbortError'));
 });
 
 ipcMain.handle('codiff:getRepositoryHistory', async (event, limit, source) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return listRepositoryHistory(repositoryPath, limit, source);
+  return runInInitialLoadAction(event.sender.id, () =>
+    listRepositoryHistory(repositoryPath, limit, source),
+  );
+});
+
+ipcMain.on('codiff:initialLoadMilestone', (event, name) => {
+  if (name !== 'first-usable-review-rendered' && name !== 'deferred-review-data-complete') {
+    return;
+  }
+  const action = initialLoadActions.get(event.sender.id);
+  if (!action) {
+    return;
+  }
+  recordCommandMilestone(name, { actionId: action.id });
+  if (name === 'deferred-review-data-complete') {
+    action.finish();
+    initialLoadActions.delete(event.sender.id);
+  }
 });
 
 ipcMain.handle('codiff:getReviewProjects', (event) =>
@@ -2380,9 +2717,19 @@ ipcMain.handle('codiff:listReviewRequests', (event, query) =>
   listReviewRequests(windowRepositories.get(event.sender.id) || getLaunchPath(), query),
 );
 
+ipcMain.handle('codiff:getReviewComments', async (event, source, requestId) => {
+  if (source?.type !== 'pull-request') {
+    throw new Error('Review comments require a pull-request source.');
+  }
+  const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
+  return runDiffContentRequest(event, { requestId }, () =>
+    runInInitialLoadAction(event.sender.id, () => readReviewComments(repositoryPath, source)),
+  );
+});
+
 ipcMain.handle('codiff:getGitIdentity', async (event) => {
   const repositoryPath = windowRepositories.get(event.sender.id) || getLaunchPath();
-  return readGitIdentity(repositoryPath);
+  return runInInitialLoadAction(event.sender.id, () => readGitIdentity(repositoryPath));
 });
 
 ipcMain.handle('codiff:getPreferences', (event) =>

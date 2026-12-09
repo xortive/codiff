@@ -19,6 +19,9 @@ const {
     }) => boolean | Promise<boolean>,
   ) => Promise<string>;
   getAgent: (backendId: unknown) => {
+    defaultModel: string;
+    fallbackModel: string;
+    getModelCandidates: (model: unknown) => ReadonlyArray<string>;
     id: string;
     isAvailable: () => boolean | Promise<boolean>;
     label: string;
@@ -281,4 +284,21 @@ test('uses the runtime Codex catalog and preserves a selection missing from it',
 
 test('falls back to the default backend for unknown ids', () => {
   expect(getAgent('unknown').id).toBe('codex');
+});
+
+test('constructs normalized fallback chains for every agent backend', () => {
+  const codex = getAgent('codex');
+  expect(codex.getModelCandidates('gpt-5.6-sol')).toEqual([
+    'gpt-5.6-sol',
+    'gpt-6.1-terra',
+    'gpt-6.1-sol',
+  ]);
+
+  for (const backend of ['claude', 'opencode', 'pi']) {
+    const agent = getAgent(backend);
+    const candidates = agent.getModelCandidates(agent.defaultModel);
+    expect(candidates[0]).toBe(agent.defaultModel);
+    expect(candidates).toContain(agent.fallbackModel);
+    expect(new Set(candidates).size).toBe(candidates.length);
+  }
 });
